@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="LLM-Guard">
+  <defs>
+    <linearGradient id="g" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8B5CF6"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0B0F1A"/>
+  <path d="M32 7 12 14.5v16.2c0 12.6 8.4 21.4 20 26.3 11.6-4.9 20-13.7 20-26.3V14.5L32 7Z" fill="#111827" stroke="url(#g)" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M24 24v14h10M40 24v14" fill="none" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="40" cy="38" r="2.6" fill="#22D3EE"/>
+  <circle cx="24" cy="24" r="2.6" fill="#8B5CF6"/>
+</svg>

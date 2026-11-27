@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 80" width="320" height="80" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">LLM-Guard</title>
+  <defs>
+    <linearGradient id="lg-accent" x1="6" y1="4" x2="62" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8B5CF6"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="lg-text" x1="92" y1="0" x2="312" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C4B5FD"/>
+      <stop offset="1" stop-color="#67E8F9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Shield mark -->
+  <g transform="translate(4 4)">
+    <path d="M36 4 8 14.5v21.8c0 17.3 11.7 29.3 28 35.7 16.3-6.400 28-18.400 28-35.700V14.500L36 4Z" fill="#111827" stroke="url(#lg-accent)" stroke-width="3.500" stroke-linejoin="round"/>
+    <!-- Inner neural circuit -->
+    <path d="M26 26v20h14M46 26v20" fill="none" stroke="url(#lg-accent)" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M26 26h-5M46 46h5" stroke="#22D3EE" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+    <circle cx="26" cy="26" r="3" fill="#8B5CF6"/>
+    <circle cx="46" cy="26" r="3" fill="#8B5CF6"/>
+    <circle cx="46" cy="46" r="3" fill="#22D3EE"/>
+    <circle cx="40" cy="46" r="2" fill="#22D3EE" opacity=".7"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="92" y="46" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="32" font-weight="700" letter-spacing="-0.5" fill="#F8FAFC">LLM<tspan fill="url(#lg-text)">-Guard</tspan></text>
+  <text x="93" y="64" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="10.500" font-weight="500" letter-spacing="2.800" fill="#94A3B8">GENERATIVE AI PROMPT FIREWALL</text>
+</svg>

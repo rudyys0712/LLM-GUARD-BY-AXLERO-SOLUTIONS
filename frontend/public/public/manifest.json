@@ -1,0 +1,20 @@
+{
+  "name": "LLM-Guard – Generative AI Prompt Firewall",
+  "short_name": "LLM-Guard",
+  "description": "Cybersecurity dashboard for monitoring and blocking malicious prompts to generative AI systems.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B0F1A",
+  "theme_color": "#8B5CF6",
+  "categories": ["security", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

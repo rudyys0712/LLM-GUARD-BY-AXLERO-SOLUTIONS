@@ -1,0 +1,6 @@
+# LLM-Guard frontend
+User-agent: *
+Allow: /
+
+# Keep API endpoints out of search indexes
+Disallow: /api/
