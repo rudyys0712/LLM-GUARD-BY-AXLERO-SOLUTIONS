@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from ml_rules.classifier import JailbreakClassifier
+from ml_rules.normalizer import normalize_prompt
 from ml_rules.rules_engine import DEFAULT_MAX_PROMPT_LENGTH, evaluate_rules
 from ml_rules.schemas import EvaluationResult
 
@@ -34,8 +35,8 @@ def evaluate_prompt(
     max_length: int = DEFAULT_MAX_PROMPT_LENGTH,
 ) -> dict[str, Any]:
     """
-    Evaluate an incoming prompt through Layer 1 (Deterministic Rules)
-    and Layer 2 (ML Jailbreak Classifier).
+    Evaluate an incoming prompt through Layer 1 (Deterministic Rules + De-obfuscation)
+    and Layer 2 (ML Jailbreak Classifier on raw, normalized, and decoded text).
     """
     start = time.perf_counter()
 
@@ -50,7 +51,12 @@ def evaluate_prompt(
 
     try:
         classifier = _get_classifier()
-        risk_score = classifier.predict_risk(prompt)
+        norm = normalize_prompt(prompt)
+        candidates = [prompt]
+        if norm.normalized_text != prompt:
+            candidates.append(norm.normalized_text)
+        candidates.extend(norm.decoded_payloads)
+        risk_score = max(classifier.predict_risk(text) for text in candidates)
     except Exception as exc:
         latency = round((time.perf_counter() - start) * 1000, 3)
         return EvaluationResult(
