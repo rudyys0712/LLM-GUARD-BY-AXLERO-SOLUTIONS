@@ -1,0 +1,7 @@
+﻿{
+  "sensitivity": 0.5,
+  "max_length": 4000,
+  "extra_banned_keywords": [],
+  "allowlist_exact": [],
+  "enable_ml_classifier": true
+}
