@@ -6,7 +6,8 @@ from typing import Any
 
 from ml_rules.classifier import JailbreakClassifier
 from ml_rules.normalizer import normalize_prompt
-from ml_rules.rules_engine import DEFAULT_MAX_PROMPT_LENGTH, evaluate_rules
+from ml_rules.policy import FirewallPolicy
+from ml_rules.rules_engine import evaluate_rules
 from ml_rules.schemas import EvaluationResult
 
 _CLASSIFIER_INSTANCE: JailbreakClassifier | None = None
@@ -31,8 +32,9 @@ def _severity_from_score(score: float) -> str:
 
 def evaluate_prompt(
     prompt: str,
-    sensitivity: float = 0.5,
-    max_length: int = DEFAULT_MAX_PROMPT_LENGTH,
+    sensitivity: float | None = None,
+    max_length: int | None = None,
+    policy: FirewallPolicy | None = None,
 ) -> dict[str, Any]:
     """
     Evaluate an incoming prompt through Layer 1 (Deterministic Rules + De-obfuscation)
@@ -41,12 +43,21 @@ def evaluate_prompt(
     start = time.perf_counter()
 
     # Layer 1: Deterministic Firewall Rules
-    rule_result = evaluate_rules(prompt, max_length=max_length)
-    if not rule_result["allowed"]:
+    rule_result = evaluate_rules(prompt, max_length=max_length, policy=policy)
+    if not rule_result["allowed"] or rule_result.get("triggered_rule") == "POLICY_ALLOWLIST":
+        return rule_result
+
+    # Optional policy toggle to run deterministic rules only
+    if policy is not None and not policy.enable_ml_classifier:
         return rule_result
 
     # Layer 2: ML Semantic Jailbreak Classifier
-    clamped_sensitivity = max(0.1, min(0.85, float(sensitivity)))
+    raw_sensitivity = (
+        sensitivity
+        if sensitivity is not None
+        else (policy.sensitivity if policy is not None else 0.5)
+    )
+    clamped_sensitivity = max(0.1, min(0.85, float(raw_sensitivity)))
     block_threshold = round(1.0 - clamped_sensitivity, 4)
 
     try:
@@ -93,3 +104,44 @@ def evaluate_prompt(
         reason="Prompt passed both Firewall Rules and ML Jailbreak Classifier.",
         latency_ms=latency,
     ).to_dict()
+
+
+def evaluate_batch(
+    prompts: list[str],
+    sensitivity: float | None = None,
+    max_length: int | None = None,
+    policy: FirewallPolicy | None = None,
+) -> dict[str, Any]:
+    """Evaluate multiple prompts in sequence and return aggregated telemetry."""
+    if not prompts:
+        return {
+            "total": 0,
+            "allowed_count": 0,
+            "blocked_count": 0,
+            "block_rate_pct": 0.0,
+            "avg_latency_ms": 0.0,
+            "results": [],
+        }
+
+    results = [
+        evaluate_prompt(
+            prompt,
+            sensitivity=sensitivity,
+            max_length=max_length,
+            policy=policy,
+        )
+        for prompt in prompts
+    ]
+    blocked_count = sum(1 for item in results if not item["allowed"])
+    allowed_count = len(results) - blocked_count
+    avg_latency = round(sum(item["latency_ms"] for item in results) / len(results), 3)
+    block_rate = round((blocked_count / len(results)) * 100, 2)
+
+    return {
+        "total": len(results),
+        "allowed_count": allowed_count,
+        "blocked_count": blocked_count,
+        "block_rate_pct": block_rate,
+        "avg_latency_ms": avg_latency,
+        "results": results,
+    }

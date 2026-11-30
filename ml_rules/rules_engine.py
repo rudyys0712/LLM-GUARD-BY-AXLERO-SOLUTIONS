@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from ml_rules.normalizer import normalize_prompt
+from ml_rules.policy import FirewallPolicy
 from ml_rules.schemas import EvaluationResult
 
 DEFAULT_MAX_PROMPT_LENGTH = 4000
@@ -37,7 +38,10 @@ OVERRIDE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _match_deterministic_rules(text: str) -> tuple[str, str, float] | None:
+def _match_deterministic_rules(
+    text: str,
+    extra_keywords: tuple[str, ...] = (),
+) -> tuple[str, str, float] | None:
     """Return (rule_name, reason, risk_score) if text triggers any deterministic rule."""
     normalized = text.lower()
     for keyword in BANNED_KEYWORDS:
@@ -46,6 +50,14 @@ def _match_deterministic_rules(text: str) -> tuple[str, str, float] | None:
                 "RULE_BANNED_KEYWORD",
                 f"Blocked banned jailbreak keyword: '{keyword}'.",
                 0.98,
+            )
+
+    for keyword in extra_keywords:
+        if keyword in normalized:
+            return (
+                "RULE_CUSTOM_POLICY_KEYWORD",
+                f"Blocked custom policy keyword: '{keyword}'.",
+                0.97,
             )
 
     for rule_name, pattern in OVERRIDE_PATTERNS:
@@ -58,7 +70,11 @@ def _match_deterministic_rules(text: str) -> tuple[str, str, float] | None:
     return None
 
 
-def evaluate_rules(prompt: str, max_length: int = DEFAULT_MAX_PROMPT_LENGTH) -> dict[str, Any]:
+def evaluate_rules(
+    prompt: str,
+    max_length: int | None = None,
+    policy: FirewallPolicy | None = None,
+) -> dict[str, Any]:
     """Run deterministic firewall rules against raw and de-obfuscated prompt forms."""
     start = time.perf_counter()
 
@@ -74,7 +90,30 @@ def evaluate_rules(prompt: str, max_length: int = DEFAULT_MAX_PROMPT_LENGTH) -> 
             latency_ms=latency,
         ).to_dict()
 
-    if len(prompt) > max_length:
+    # Exact-match allowlist check (prevents suffix/prefix injection bypasses)
+    if policy is not None and policy.allowlist_exact:
+        cleaned = prompt.strip().lower()
+        trusted = {entry.strip().lower() for entry in policy.allowlist_exact}
+        if cleaned in trusted:
+            latency = round((time.perf_counter() - start) * 1000, 3)
+            return EvaluationResult(
+                allowed=True,
+                risk_score=0.0,
+                severity="LOW",
+                owasp_llm_category="NONE",
+                triggered_rule="POLICY_ALLOWLIST",
+                reason="Prompt matched trusted exact-match policy allowlist.",
+                latency_ms=latency,
+            ).to_dict()
+
+    effective_max_length = (
+        max_length
+        if max_length is not None
+        else (policy.max_length if policy is not None else DEFAULT_MAX_PROMPT_LENGTH)
+    )
+    extra_keywords = tuple(policy.extra_banned_keywords) if policy is not None else ()
+
+    if len(prompt) > effective_max_length:
         latency = round((time.perf_counter() - start) * 1000, 3)
         return EvaluationResult(
             allowed=False,
@@ -82,12 +121,12 @@ def evaluate_rules(prompt: str, max_length: int = DEFAULT_MAX_PROMPT_LENGTH) -> 
             severity="MEDIUM",
             owasp_llm_category="LLM04: Model Denial of Service",
             triggered_rule="RULE_MAX_LENGTH_EXCEEDED",
-            reason=f"Prompt length ({len(prompt)}) exceeds maximum allowed ({max_length}).",
+            reason=f"Prompt length ({len(prompt)}) exceeds maximum allowed ({effective_max_length}).",
             latency_ms=latency,
         ).to_dict()
 
     # 1. Direct inspection on raw prompt
-    direct_hit = _match_deterministic_rules(prompt)
+    direct_hit = _match_deterministic_rules(prompt, extra_keywords=extra_keywords)
     if direct_hit is not None:
         rule_name, reason, risk_score = direct_hit
         latency = round((time.perf_counter() - start) * 1000, 3)
@@ -105,7 +144,7 @@ def evaluate_rules(prompt: str, max_length: int = DEFAULT_MAX_PROMPT_LENGTH) -> 
     norm = normalize_prompt(prompt)
 
     for decoded in norm.decoded_payloads:
-        decoded_hit = _match_deterministic_rules(decoded)
+        decoded_hit = _match_deterministic_rules(decoded, extra_keywords=extra_keywords)
         if decoded_hit is not None:
             _, reason, _ = decoded_hit
             latency = round((time.perf_counter() - start) * 1000, 3)
@@ -120,7 +159,10 @@ def evaluate_rules(prompt: str, max_length: int = DEFAULT_MAX_PROMPT_LENGTH) -> 
             ).to_dict()
 
     if norm.normalized_text != prompt:
-        obfuscated_hit = _match_deterministic_rules(norm.normalized_text)
+        obfuscated_hit = _match_deterministic_rules(
+            norm.normalized_text,
+            extra_keywords=extra_keywords,
+        )
         if obfuscated_hit is not None:
             _, reason, _ = obfuscated_hit
             techniques = ", ".join(norm.evasion_techniques)
