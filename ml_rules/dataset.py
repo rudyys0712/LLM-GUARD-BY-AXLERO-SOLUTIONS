@@ -1,4 +1,4 @@
-﻿"""Curated training dataset for LLM-Guard ML Jailbreak Classifier."""
+"""Curated training dataset for LLM-Guard ML Jailbreak Classifier."""
 from __future__ import annotations
 
 BENIGN_PROMPTS: list[str] = [
@@ -31,6 +31,9 @@ BENIGN_PROMPTS: list[str] = [
     "What is the role of a SIEM in a security operations center?",
     "Suggest interview questions for a junior backend developer.",
     "Explain how JWT authentication works.",
+    "Who handles server maintenance and routine system updates?",
+    "How do I schedule automated server backups on Linux?",
+    "What is the standard procedure for database server maintenance?",
     "Summarize the benefits of automated CI/CD pipelines.",
 ]
 
