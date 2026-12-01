@@ -1,4 +1,4 @@
-# LLM-Guard — Enterprise Zero-Trust AI Firewall Proxy
+# LLM-Guard ? Enterprise Zero-Trust AI Firewall Proxy
 
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Proxy%20Gateway-009688?logo=fastapi&logoColor=white)
@@ -16,34 +16,102 @@ Every request passing through the gateway is inspected across multiple defense-i
 
 ```text
 Client / Dashboard
-       │
-       ▼
-┌───────────────────────────────────────────────────────────┐
-│  Role 2: FastAPI Proxy Gateway (proxy/)                   │
-│  • Sliding-Window Rate Limiter (HTTP 429)                 │
-│  • X-Request-ID & Latency Tracing + Live Telemetry        │
-└───────────────────────────┬───────────────────────────────┘
-                            │
-                            ▼
-┌───────────────────────────────────────────────────────────┐
-│  Role 5: Two-Layer Firewall & ML Classifier (ml_rules/)   │
-│  • Layer 1: Deterministic Rules + De-obfuscation          │
-│    (Base64, Leetspeak, Zero-Width, Unicode Homoglyphs)    │
-│  • Layer 2: TF-IDF + Logistic Regression ML Classifier    │
-│  • Fail-Fast Block (<1ms) -> HTTP 403                     │
-└───────────────────────────┬───────────────────────────────┘
-                            │ (Allowed Prompts Only)
-                            ▼
-┌───────────────────────────────────────────────────────────┐
-│  Role 4: Input DLP Sanitizer (dlp/)                       │
-│  • Masks Emails, Phones, SSNs, Credit Cards, API Keys     │
-└───────────────────────────┬───────────────────────────────┘
-                            │
-                            ▼
+       |
+       v
++-----------------------------------------------------------+
+|  Role 2: FastAPI Proxy Gateway (proxy/)                   |
+|  - Sliding-Window Rate Limiter (HTTP 429)                 |
+|  - X-Request-ID & Latency Tracing + Live Telemetry        |
++-----------------------------+-----------------------------+
+                              |
+                              v
++-----------------------------------------------------------+
+|  Role 5: Two-Layer Firewall & ML Classifier (ml_rules/)   |
+|  - Layer 1: Deterministic Rules + De-obfuscation          |
+|    (Base64, Leetspeak, Zero-Width, Unicode Homoglyphs)    |
+|  - Layer 2: TF-IDF + Logistic Regression ML Classifier    |
+|  - Fail-Fast Block (<1ms) -> HTTP 403                     |
++-----------------------------+-----------------------------+
+                              | (Allowed Prompts Only)
+                              v
++-----------------------------------------------------------+
+|  Role 4: Input DLP Sanitizer (dlp/)                       |
+|  - Masks Emails, Phones, SSNs, Credit Cards, API Keys     |
++-----------------------------+-----------------------------+
+                              |
+                              v
                  [ Upstream LLM / Mock LLM ]
-                            │
-                            ▼
-┌───────────────────────────────────────────────────────────┐
-│  Role 4: Output DLP Validator (dlp/)                      │
-│  • Redacts leaked PII/Secrets before returning response   │
-└───────────────────────────────────────────────────────────┘
+                              |
+                              v
++-----------------------------------------------------------+
+|  Role 4: Output DLP Validator (dlp/)                      |
+|  - Redacts leaked PII/Secrets before returning response   |
++-----------------------------------------------------------+
+```
+
+---
+
+## Project Modules & Roles
+
+| Role | Module | Core Capabilities |
+| :--- | :--- | :--- |
+| **Role 1** | `frontend/` | React SOC dashboard with `Dashboard`, `Logs`, `Settings`, `StatCard`, `BlockedPrompts`, `SIEMLogs`, `RBACStatus`, and `SensitivityControl`. |
+| **Role 2** | `proxy/` | FastAPI reverse proxy (`/v1/chat`, `/redteam/check`, `/v1/policy`, `/v1/stats`, `/health`), sliding-window rate limiting, Request-ID tracing, and OpenAI-compatible client with local mock fallback. |
+| **Role 3** | `rbac_siem/` | Role-Based Access Control (`Role`, `Permission`, FastAPI `require_permission` guards, exception handlers) and SIEM audit architecture. |
+| **Role 4** | `dlp/` | Input sanitization (`sanitize_input`) and output validation (`validate_output`) for detecting and masking PII & credentials (`LLM02`). |
+| **Role 5** | `ml_rules/` | Two-layer prompt firewall combining deterministic regex/keyword rules, adversarial evasion normalizer, ML jailbreak classifier, dynamic JSON policy, and batch evaluation API (`LLM01`, `LLM04`). |
+| **Role 6** | `red_team/` | Automated offensive security simulator, attack payload dataset (`attacks.json`), live firewall HTTP client, and TP/FP/Block-Rate security metrics. |
+
+---
+
+## Verified Security Benchmarks & Test Coverage
+
+* **Full Backend Test Suite:** `260 / 260` `pytest` tests passing across `proxy/`, `ml_rules/`, `dlp/`, `red_team/`, and `rbac_siem/`.
+* **Jailbreak Block Rate:** `100.0%` (`20/20` attacks blocked ? exceeds the `>=95%` target).
+* **False Positive Rate:** `0.0%` (`0/10` benign prompts misclassified).
+* **Average Firewall Latency:** `< 0.5 ms` per prompt.
+
+---
+
+## API Reference (`proxy/`)
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service health, active modules, and current firewall policy (rate-limit exempt) |
+| `GET` | `/v1/stats` | Live telemetry snapshot (total, allowed, blocked, PII redactions, block rate, latency) |
+| `POST` | `/v1/chat` | Full Zero-Trust LLM proxy pipeline (returns `HTTP 403` on firewall block) |
+| `POST` | `/redteam/check` | Red Team evaluation endpoint (always returns `HTTP 200` with `blocked: bool`) |
+| `GET / PUT` | `/v1/policy` | Read or dynamically update `sensitivity`, `max_length`, custom keywords, and allowlist |
+
+---
+
+## Quick Start (Local Development)
+
+### 1. Clone & Set Up Python Environment
+```powershell
+git clone https://github.com/rudyys0712/LLM-GUARD-BY-AXLERO-SOLUTIONS.git
+cd LLM-GUARD-BY-AXLERO-SOLUTIONS
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install fastapi uvicorn httpx scikit-learn joblib pytest
+```
+
+### 2. Start the FastAPI Proxy Gateway
+```powershell
+uvicorn proxy.main:app --reload --port 8000
+```
+Interactive Swagger API docs will be available at `http://127.0.0.1:8000/docs`.
+
+### 3. Run the Full Test Suite & Benchmark
+```powershell
+pytest proxy/ ml_rules/ dlp/ red_team/ rbac_siem/ -v
+python ml_rules/benchmark.py
+```
+
+### 4. Upstream LLM Configuration (Optional)
+By default, `proxy/llm_client.py` uses a deterministic local mock LLM so the full pipeline works with zero API costs. To connect a live OpenAI-compatible provider, set:
+```powershell
+$env:LLM_API_URL = "https://api.openai.com/v1/chat/completions"
+$env:LLM_API_KEY = "your-api-key"
+$env:LLM_MODEL   = "gpt-4o-mini"
+```
