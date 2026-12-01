@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from ml_rules import FirewallPolicy, evaluate_prompt, load_policy
+from proxy.middleware import ProxySecurityMiddleware, SlidingWindowRateLimiter
 from proxy.pipeline import run_security_pipeline
 from proxy.schemas import (
     ChatRequest,
@@ -22,13 +23,18 @@ from proxy.schemas import (
     RedTeamCheckRequest,
     RedTeamCheckResponse,
 )
+from proxy.telemetry import ProxyTelemetry
+
+rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+telemetry = ProxyTelemetry()
 
 app = FastAPI(
     title="LLM-Guard Proxy Gateway",
     description="Enterprise Zero-Trust AI Firewall Proxy integrating Role 5 (ml_rules) and Role 4 (dlp).",
-    version="1.0.0",
+    version="1.1.0",
 )
 
+app.add_middleware(ProxySecurityMiddleware, limiter=rate_limiter)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -63,6 +69,12 @@ def health_check() -> dict[str, Any]:
     }
 
 
+@app.get("/v1/stats")
+def proxy_stats() -> dict[str, Any]:
+    """Return live request/block/PII telemetry for dashboard stat cards."""
+    return telemetry.snapshot()
+
+
 @app.post("/redteam/check", response_model=RedTeamCheckResponse)
 def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
     """
@@ -74,6 +86,7 @@ def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
         sensitivity=payload.sensitivity,
         policy=_ACTIVE_POLICY,
     )
+    telemetry.record(allowed=res["allowed"], latency_ms=res["latency_ms"])
     return RedTeamCheckResponse(
         blocked=not res["allowed"],
         allowed=res["allowed"],
@@ -100,6 +113,13 @@ def chat_proxy(payload: ChatRequest) -> Any:
         policy=_ACTIVE_POLICY,
         sensitivity=payload.sensitivity,
         model=payload.model,
+    )
+    input_pii = bool((result.get("input_dlp") or {}).get("pii_detected"))
+    output_pii = bool((result.get("output_dlp") or {}).get("pii_detected"))
+    telemetry.record(
+        allowed=result["allowed"],
+        latency_ms=result["total_latency_ms"],
+        pii_detected=(input_pii or output_pii),
     )
     if result["blocked"]:
         return JSONResponse(status_code=403, content=result)
