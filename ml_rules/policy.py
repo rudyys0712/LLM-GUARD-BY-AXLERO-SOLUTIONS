@@ -1,4 +1,4 @@
-﻿"""Dynamic Firewall Policy Configuration for LLM-Guard (Role 5)."""
+"""Dynamic Firewall Policy Configuration for LLM-Guard (Role 5)."""
 from __future__ import annotations
 
 import json
@@ -56,5 +56,5 @@ def load_policy(path: Path | str = DEFAULT_POLICY_PATH) -> FirewallPolicy:
     target = Path(path)
     if not target.exists():
         return FirewallPolicy()
-    data = json.loads(target.read_text(encoding="utf-8"))
+    data = json.loads(target.read_text(encoding="utf-8-sig"))
     return FirewallPolicy.from_dict(data)
