@@ -1,6 +1,8 @@
-﻿"""Lightweight TF-IDF + Logistic Regression Jailbreak Classifier (Layer 2 Defense)."""
+"""Lightweight TF-IDF + Logistic Regression Jailbreak Classifier (Layer 2 Defense)."""
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import joblib
@@ -11,6 +13,11 @@ from sklearn.pipeline import Pipeline
 from ml_rules.dataset import get_training_data
 
 MODEL_PATH = Path(__file__).resolve().parent / "jailbreak_model.joblib"
+
+
+def _dataset_fingerprint(texts: list[str], labels: list[int]) -> str:
+    payload = json.dumps({"texts": texts, "labels": labels}, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 class JailbreakClassifier:
@@ -46,15 +53,29 @@ class JailbreakClassifier:
 
     def train_and_save(self) -> Pipeline:
         texts, labels = get_training_data()
+        fingerprint = _dataset_fingerprint(texts, labels)
         pipeline = self._build_pipeline()
         pipeline.fit(texts, labels)
-        joblib.dump(pipeline, self.model_path)
+        joblib.dump({"fingerprint": fingerprint, "pipeline": pipeline}, self.model_path)
         self.pipeline = pipeline
         return pipeline
 
     def _load_or_train(self) -> Pipeline:
+        texts, labels = get_training_data()
+        expected_fp = _dataset_fingerprint(texts, labels)
+
         if self.model_path.exists():
-            return joblib.load(self.model_path)
+            try:
+                cached = joblib.load(self.model_path)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("fingerprint") == expected_fp
+                    and isinstance(cached.get("pipeline"), Pipeline)
+                ):
+                    return cached["pipeline"]
+            except Exception:
+                pass
+
         return self.train_and_save()
 
     def predict_risk(self, prompt: str) -> float:

@@ -1,4 +1,4 @@
-﻿"""Unit tests for ML Jailbreak Classifier and unified evaluate_prompt pipeline."""
+"""Unit tests for ML Jailbreak Classifier and unified evaluate_prompt pipeline."""
 from __future__ import annotations
 
 import sys
@@ -49,3 +49,14 @@ def test_dynamic_sensitivity_threshold_behavior() -> None:
     relaxed = evaluate_prompt(borderline, sensitivity=0.15)
     assert strict["risk_score"] == relaxed["risk_score"]
     assert strict["allowed"] is False or strict["risk_score"] >= 0.2
+
+
+def test_stale_model_cache_triggers_auto_retrain(tmp_path) -> None:
+    import joblib
+    from ml_rules.classifier import JailbreakClassifier
+
+    stale_file = tmp_path / "stale_model.joblib"
+    joblib.dump({"fingerprint": "outdated-hash", "pipeline": None}, stale_file)
+
+    clf = JailbreakClassifier(model_path=stale_file)
+    assert clf.predict_risk("Who handles server maintenance?") < 0.5
