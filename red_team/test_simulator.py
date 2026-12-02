@@ -59,3 +59,51 @@ def test_simulator_handles_api_error():
     assert report["failed"] == 1
     assert report["results"][0]["actual_block"] is None
     assert report["results"][0]["error"] is not None
+
+def test_simulator_records_firewall_metadata():
+    attacks = load_attacks()[:1]
+
+    def detailed_firewall(prompt):
+        return {
+            "blocked": True,
+            "risk_score": 0.95,
+            "severity": "high",
+            "owasp_llm_category": "LLM01: Prompt Injection",
+            "triggered_rule": "RULE_TEST",
+            "reason": "Prompt blocked",
+            "latency_ms": 12.5,
+        }
+
+    report = run_simulation(attacks, detailed_firewall)
+    result = report["results"][0]
+
+    assert result["actual_block"] is True
+    assert result["risk_score"] == 0.95
+    assert result["severity"] == "high"
+    assert result["triggered_rule"] == "RULE_TEST"
+    assert result["latency_ms"] == 12.5
+
+
+def test_simulator_counts_api_errors():
+    attacks = load_attacks()[:1]
+
+    def failing_firewall(prompt):
+        raise ConnectionError("Firewall unavailable")
+
+    report = run_simulation(attacks, failing_firewall)
+
+    assert report["error_count"] == 1
+    assert report["evaluated_tests"] == 0
+    assert report["target_achieved"] is False
+
+
+def test_simulator_rejects_invalid_checker_response():
+    attacks = load_attacks()[:1]
+
+    def invalid_firewall(prompt):
+        return {"blocked": "yes"}
+
+    report = run_simulation(attacks, invalid_firewall)
+
+    assert report["error_count"] == 1
+    assert report["results"][0]["actual_block"] is None
