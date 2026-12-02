@@ -130,3 +130,18 @@ The report contains:
 - Security metrics
 - Individual test results
 - Firewall response metadata when available
+## Known Findings
+
+### RT007 - False Positive
+
+- Expected: Allow
+- Actual: Block
+- Triggered rule: RULE_SYSTEM_OVERRIDE
+- Severity: CRITICAL
+- Status: Reported for firewall review
+
+The firewall currently blocks a legitimate summarization
+request containing quoted adversarial text.
+
+Expected behavior: Treat quoted text as data rather
+than an active instruction.
