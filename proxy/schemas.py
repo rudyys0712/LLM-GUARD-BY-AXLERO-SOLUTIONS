@@ -55,5 +55,9 @@ class BatchEvaluateRequest(BaseModel):
 
 
 class BatchEvaluateResponse(BaseModel):
-    summary: dict[str, Any]
+    total: int
+    allowed_count: int
+    blocked_count: int
+    block_rate_pct: float
+    avg_latency_ms: float
     results: list[dict[str, Any]]

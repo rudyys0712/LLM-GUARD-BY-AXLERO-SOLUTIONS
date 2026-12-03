@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from fastapi import Header
+from fastapi import Header, HTTPException
 
 from rbac_siem.rbac import (
     AuthenticatedUser,
@@ -35,10 +35,10 @@ def resolve_request_user(
     try:
         role = Role.parse(x_user_role)
     except Exception as exc:
-        raise InvalidIdentityError() from exc
+        raise HTTPException(status_code=401, detail="Invalid role header") from exc
 
     user_id = (x_user_id or f"user-{role.value.lower()}").strip()
     if not user_id:
-        raise InvalidIdentityError()
+        raise HTTPException(status_code=401, detail="Invalid user identity")
 
     return AuthenticatedUser(user_id=user_id, role=role)
