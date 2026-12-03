@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -26,6 +26,7 @@ from proxy.schemas import (
     RedTeamCheckRequest,
     RedTeamCheckResponse,
 )
+from proxy.siem_bridge import ProxySIEMBridge
 from proxy.telemetry import ProxyTelemetry
 from rbac_siem.rbac import (
     AuthenticatedUser,
@@ -34,9 +35,12 @@ from rbac_siem.rbac import (
     register_exception_handlers,
     require_permission,
 )
+from rbac_siem.siem.event_schema import EventType
+from rbac_siem.siem.log_storage import StorageValidationError
 
 rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
 telemetry = ProxyTelemetry()
+siem_bridge = ProxySIEMBridge()
 
 app = FastAPI(
     title="LLM-Guard Proxy Gateway",
@@ -44,7 +48,7 @@ app = FastAPI(
         "Enterprise Zero-Trust AI Firewall Proxy integrating Role 5 (ml_rules), "
         "Role 4 (dlp), and Role 3 (rbac_siem)."
     ),
-    version="1.2.0",
+    version="1.3.0",
 )
 
 register_exception_handlers(app)
@@ -79,6 +83,7 @@ def health_check() -> dict[str, Any]:
             "ml_rules": "active",
             "dlp": "active",
             "rbac": "active",
+            "siem": "active",
         },
         "policy": _ACTIVE_POLICY.to_dict(),
     }
@@ -107,6 +112,50 @@ def proxy_stats(
 ) -> dict[str, Any]:
     """Return live request/block/PII telemetry for dashboard stat cards."""
     return telemetry.snapshot()
+
+
+@app.get("/v1/logs")
+def get_siem_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    severity: Optional[str] = Query(default=None),
+    event_type: Optional[str] = Query(default=None),
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_LOGS, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Query structured SIEM security audit logs for the SOC dashboard."""
+    try:
+        return siem_bridge.query_logs(
+            event_type=event_type,
+            severity=severity,
+            limit=limit,
+            offset=offset,
+        )
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/v1/logs/blocked")
+def get_blocked_prompt_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_LOGS, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Return blocked prompt and jailbreak SIEM events for BlockedPrompts UI."""
+    data = siem_bridge.query_logs(
+        event_type=[EventType.PROMPT_BLOCKED, EventType.JAILBREAK_DETECTED],
+        limit=limit,
+        offset=offset,
+    )
+    return {
+        "total": data["total"],
+        "limit": data["limit"],
+        "offset": data["offset"],
+        "blocked_prompts": data["logs"],
+    }
 
 
 @app.post("/redteam/check", response_model=RedTeamCheckResponse)
@@ -149,13 +198,18 @@ def batch_evaluate(
 
 
 @app.post("/v1/chat", response_model=ChatResponse)
-def chat_proxy(payload: ChatRequest) -> Any:
+def chat_proxy(
+    payload: ChatRequest,
+    x_user_id: Optional[str] = Header(default=None, alias="X-User-ID"),
+    x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
+) -> Any:
     """
     Main Zero-Trust LLM Proxy endpoint:
     1. Role 5 Firewall & ML Classifier (returns HTTP 403 if blocked)
     2. Role 4 Input DLP Masking
     3. Upstream LLM Call
     4. Role 4 Output DLP Redaction
+    5. Role 3 SIEM Structured Audit Logging
     """
     result = run_security_pipeline(
         prompt=payload.prompt,
@@ -169,6 +223,11 @@ def chat_proxy(payload: ChatRequest) -> Any:
         allowed=result["allowed"],
         latency_ms=result["total_latency_ms"],
         pii_detected=(input_pii or output_pii),
+    )
+    siem_bridge.record_chat_decision(
+        result,
+        user_id=x_user_id,
+        user_role=x_user_role,
     )
     if result["blocked"]:
         return JSONResponse(status_code=403, content=result)
@@ -187,7 +246,7 @@ def read_policy(
 @app.put("/v1/policy")
 def update_policy(
     payload: PolicyUpdateRequest,
-    _user: AuthenticatedUser = Depends(
+    user: AuthenticatedUser = Depends(
         require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
@@ -195,4 +254,9 @@ def update_policy(
     updates = payload.model_dump(exclude_none=True)
     current.update(updates)
     updated = set_active_policy(FirewallPolicy.from_dict(current))
+    siem_bridge.record_policy_change(
+        user_id=user.user_id,
+        user_role=user.role.value,
+        updated_fields=list(updates.keys()),
+    )
     return updated.to_dict()
