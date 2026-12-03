@@ -1,4 +1,4 @@
-﻿"""Role 2 — LLM-Guard FastAPI Reverse Proxy Gateway."""
+"""Role 2 ? LLM-Guard FastAPI Reverse Proxy Gateway."""
 from __future__ import annotations
 
 import sys
@@ -9,14 +9,17 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from ml_rules import FirewallPolicy, evaluate_prompt, load_policy
+from ml_rules import FirewallPolicy, evaluate_batch, evaluate_prompt, load_policy
+from proxy.auth import resolve_request_user
 from proxy.middleware import ProxySecurityMiddleware, SlidingWindowRateLimiter
 from proxy.pipeline import run_security_pipeline
 from proxy.schemas import (
+    BatchEvaluateRequest,
+    BatchEvaluateResponse,
     ChatRequest,
     ChatResponse,
     PolicyUpdateRequest,
@@ -24,16 +27,27 @@ from proxy.schemas import (
     RedTeamCheckResponse,
 )
 from proxy.telemetry import ProxyTelemetry
+from rbac_siem.rbac import (
+    AuthenticatedUser,
+    Permission,
+    get_role_permissions,
+    register_exception_handlers,
+    require_permission,
+)
 
 rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
 telemetry = ProxyTelemetry()
 
 app = FastAPI(
     title="LLM-Guard Proxy Gateway",
-    description="Enterprise Zero-Trust AI Firewall Proxy integrating Role 5 (ml_rules) and Role 4 (dlp).",
-    version="1.1.0",
+    description=(
+        "Enterprise Zero-Trust AI Firewall Proxy integrating Role 5 (ml_rules), "
+        "Role 4 (dlp), and Role 3 (rbac_siem)."
+    ),
+    version="1.2.0",
 )
 
+register_exception_handlers(app)
 app.add_middleware(ProxySecurityMiddleware, limiter=rate_limiter)
 app.add_middleware(
     CORSMiddleware,
@@ -64,13 +78,33 @@ def health_check() -> dict[str, Any]:
         "modules": {
             "ml_rules": "active",
             "dlp": "active",
+            "rbac": "active",
         },
         "policy": _ACTIVE_POLICY.to_dict(),
     }
 
 
+@app.get("/v1/rbac/me")
+def rbac_me(
+    user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_RBAC_STATUS, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Return the authenticated user's role and explicit RBAC permissions."""
+    perms = sorted(p.value for p in get_role_permissions(user.role))
+    return {
+        "user_id": user.user_id,
+        "role": user.role.value,
+        "permissions": perms,
+    }
+
+
 @app.get("/v1/stats")
-def proxy_stats() -> dict[str, Any]:
+def proxy_stats(
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_DASHBOARD, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
     """Return live request/block/PII telemetry for dashboard stat cards."""
     return telemetry.snapshot()
 
@@ -96,6 +130,21 @@ def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
         triggered_rule=res["triggered_rule"],
         reason=res["reason"],
         latency_ms=res["latency_ms"],
+    )
+
+
+@app.post("/v1/batch", response_model=BatchEvaluateResponse)
+def batch_evaluate(
+    payload: BatchEvaluateRequest,
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_DASHBOARD, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Evaluate a batch of prompts through Role 5 (ml_rules) and return aggregate stats."""
+    return evaluate_batch(
+        payload.prompts,
+        sensitivity=payload.sensitivity,
+        policy=_ACTIVE_POLICY,
     )
 
 
@@ -127,12 +176,21 @@ def chat_proxy(payload: ChatRequest) -> Any:
 
 
 @app.get("/v1/policy")
-def read_policy() -> dict[str, Any]:
+def read_policy(
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_SYSTEM_CONFIG, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
     return _ACTIVE_POLICY.to_dict()
 
 
 @app.put("/v1/policy")
-def update_policy(payload: PolicyUpdateRequest) -> dict[str, Any]:
+def update_policy(
+    payload: PolicyUpdateRequest,
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
     current = _ACTIVE_POLICY.to_dict()
     updates = payload.model_dump(exclude_none=True)
     current.update(updates)

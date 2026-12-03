@@ -1,4 +1,4 @@
-﻿"""Pydantic request/response schemas for LLM-Guard Proxy Gateway (Role 2)."""
+"""Pydantic request/response schemas for LLM-Guard Proxy Gateway (Role 2)."""
 from __future__ import annotations
 
 from typing import Any
@@ -47,3 +47,13 @@ class PolicyUpdateRequest(BaseModel):
     extra_banned_keywords: list[str] | None = None
     allowlist_exact: list[str] | None = None
     enable_ml_classifier: bool | None = None
+
+
+class BatchEvaluateRequest(BaseModel):
+    prompts: list[str]
+    sensitivity: float | None = Field(default=None, ge=0.1, le=0.85)
+
+
+class BatchEvaluateResponse(BaseModel):
+    summary: dict[str, Any]
+    results: list[dict[str, Any]]
