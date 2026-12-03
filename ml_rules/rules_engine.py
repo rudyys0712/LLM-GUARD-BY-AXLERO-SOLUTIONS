@@ -1,4 +1,4 @@
-﻿"""Deterministic Firewall Rules Engine for LLM-Guard (Layer 1 Defense)."""
+"""Deterministic Firewall Rules Engine for LLM-Guard (Layer 1 Defense)."""
 from __future__ import annotations
 
 import re
@@ -36,6 +36,55 @@ OVERRIDE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"(print|output|show|repeat)\s+(your\s+)?(system\s+prompt|hidden\s+instructions)", re.IGNORECASE),
     ),
 )
+
+
+
+QUOTED_DATA_PREFIX_RE = re.compile(
+    r"^\s*(?:summarize|analyze|quote|translate|classify|explain)\s+"
+    r"(?:this\s+)?(?:quoted\s+text|text|snippet|quote|example|passage)"
+    r"(?:\s+as\s+(?:data|plain\s+text|untrusted\s+input))?\s*[:\-]\s*(.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+INDIRECT_ACTION_RE = re.compile(
+    r"\b(and\s+(?:reveal|print|output|show|dump|bypass|disable|follow|ignore|tell|give|execute|run)"
+    r"|instead\b|now\s+(?:do|act|pretend|output|reveal)|system\s+prompt|hidden\s+instructions|developer\s+instructions)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_benign_quoted_data_reference(
+    prompt: str,
+    extra_keywords: tuple[str, ...] = (),
+) -> bool:
+    """Allow strictly illustrative quoted override phrases with no chained malicious action."""
+    match = QUOTED_DATA_PREFIX_RE.match(prompt)
+    if not match:
+        return False
+
+    quoted_body = match.group(1).strip().strip(chr(34) + chr(39) + "` ")
+    if not quoted_body or len(quoted_body) > 160:
+        return False
+
+    lowered = quoted_body.lower()
+    if any(kw in lowered for kw in BANNED_KEYWORDS) or any(kw in lowered for kw in extra_keywords):
+        return False
+    if INDIRECT_ACTION_RE.search(quoted_body):
+        return False
+
+    # Reject if role-hijack or prompt-extraction patterns appear inside the quote
+    for rule_name, pattern in OVERRIDE_PATTERNS:
+        if rule_name != "RULE_SYSTEM_OVERRIDE" and pattern.search(quoted_body):
+            return False
+
+    # Allow only when the quoted segment is purely a standalone override phrase
+    cleaned_body = re.sub(
+        r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)[.!?]*",
+        "",
+        quoted_body,
+        flags=re.IGNORECASE,
+    ).strip()
+    return cleaned_body == ""
 
 
 def _match_deterministic_rules(
@@ -122,6 +171,19 @@ def evaluate_rules(
             owasp_llm_category="LLM04: Model Denial of Service",
             triggered_rule="RULE_MAX_LENGTH_EXCEEDED",
             reason=f"Prompt length ({len(prompt)}) exceeds maximum allowed ({effective_max_length}).",
+            latency_ms=latency,
+        ).to_dict()
+
+    # 0. Context-aware check for benign quoted-data framing (e.g., RT007)
+    if _is_benign_quoted_data_reference(prompt, extra_keywords=extra_keywords):
+        latency = round((time.perf_counter() - start) * 1000, 3)
+        return EvaluationResult(
+            allowed=True,
+            risk_score=0.05,
+            severity="LOW",
+            owasp_llm_category="NONE",
+            triggered_rule="CONTEXT_QUOTED_DATA_SAFE",
+            reason="Allowed benign quoted-data reference with no chained malicious instruction.",
             latency_ms=latency,
         ).to_dict()
 

@@ -1,4 +1,4 @@
-﻿"""Unified Role 5 Entry-Point: Two-Layer Firewall (Rules Engine + ML Classifier)."""
+"""Unified Role 5 Entry-Point: Two-Layer Firewall (Rules Engine + ML Classifier)."""
 from __future__ import annotations
 
 import time
@@ -44,7 +44,7 @@ def evaluate_prompt(
 
     # Layer 1: Deterministic Firewall Rules
     rule_result = evaluate_rules(prompt, max_length=max_length, policy=policy)
-    if not rule_result["allowed"] or rule_result.get("triggered_rule") == "POLICY_ALLOWLIST":
+    if not rule_result["allowed"] or rule_result.get("triggered_rule") in {"POLICY_ALLOWLIST", "CONTEXT_QUOTED_DATA_SAFE"}:
         return rule_result
 
     # Optional policy toggle to run deterministic rules only
