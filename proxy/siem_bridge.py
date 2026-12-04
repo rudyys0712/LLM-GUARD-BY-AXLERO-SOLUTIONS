@@ -236,3 +236,45 @@ class ProxySIEMBridge:
             "offset": offset,
             "logs": [e.to_dict() for e in events],
         }
+
+
+    def record_policy_reset(
+        self,
+        *,
+        user_id: str,
+        user_role: str,
+    ) -> SecurityEvent:
+        return self.record_event(
+            event_type=EventType.CONFIGURATION_CHANGED,
+            severity=Severity.LOW,
+            action="POLICY_RESET",
+            status=EventStatus.SUCCESS,
+            reason="Firewall policy reset to default configuration.",
+            user_id=user_id,
+            user_role=user_role,
+            metadata={"reset_to_default": True},
+        )
+
+    def summarize_logs(self) -> dict[str, Any]:
+        with self._lock:
+            store = SIEMStorage(db_path=self.db_path)
+            store.initialize()
+            try:
+                total = store.count_events()
+                blocked_total = store.count_events(
+                    event_type=[EventType.PROMPT_BLOCKED, EventType.JAILBREAK_DETECTED]
+                )
+                by_severity = {
+                    sev.value: store.count_events(severity=sev) for sev in Severity
+                }
+                by_event_type = {
+                    et.value: store.count_events(event_type=et) for et in EventType
+                }
+            finally:
+                store.close()
+        return {
+            "total": total,
+            "blocked_total": blocked_total,
+            "by_severity": by_severity,
+            "by_event_type": by_event_type,
+        }

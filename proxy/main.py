@@ -158,6 +158,16 @@ def get_blocked_prompt_logs(
     }
 
 
+@app.get("/v1/logs/summary")
+def get_siem_logs_summary(
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_LOGS, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Return aggregated SIEM counts by severity and event type for SOC dashboard charts."""
+    return siem_bridge.summarize_logs()
+
+
 @app.post("/redteam/check", response_model=RedTeamCheckResponse)
 def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
     """
@@ -260,3 +270,18 @@ def update_policy(
         updated_fields=list(updates.keys()),
     )
     return updated.to_dict()
+
+
+@app.post("/v1/policy/reset")
+def reset_policy(
+    user: AuthenticatedUser = Depends(
+        require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
+    ),
+) -> dict[str, Any]:
+    """Reset the active firewall policy to default_policy.json and record a SIEM audit event."""
+    reset_val = set_active_policy(load_policy())
+    siem_bridge.record_policy_reset(
+        user_id=user.user_id,
+        user_role=user.role.value,
+    )
+    return reset_val.to_dict()
