@@ -1,4 +1,4 @@
-﻿"""Sliding-Window Rate Limiter & Request-ID Tracing Middleware for LLM-Guard Proxy."""
+"""Sliding-Window Rate Limiter, Security Headers & Request-ID Middleware for LLM-Guard Proxy."""
 from __future__ import annotations
 
 import threading
@@ -12,6 +12,13 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 EXEMPT_PATHS = frozenset({"/health", "/docs", "/openapi.json", "/redoc"})
+
+SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
 
 
 class SlidingWindowRateLimiter:
@@ -52,7 +59,7 @@ class SlidingWindowRateLimiter:
 
 
 class ProxySecurityMiddleware(BaseHTTPMiddleware):
-    """Attaches X-Request-ID & X-Process-Time-Ms headers and enforces rate limits."""
+    """Attaches X-Request-ID, latency, and security headers while enforcing rate limits."""
 
     def __init__(self, app, limiter: SlidingWindowRateLimiter) -> None:
         super().__init__(app)
@@ -71,6 +78,13 @@ class ProxySecurityMiddleware(BaseHTTPMiddleware):
             allowed, remaining = self.limiter.check(client_key)
             if not allowed:
                 elapsed_ms = round((time.perf_counter() - start) * 1000, 3)
+                headers = {
+                    **SECURITY_HEADERS,
+                    "X-Request-ID": request_id,
+                    "X-Process-Time-Ms": str(elapsed_ms),
+                    "X-RateLimit-Remaining": "0",
+                    "Retry-After": str(self.limiter.window_seconds),
+                }
                 return JSONResponse(
                     status_code=429,
                     content={
@@ -78,16 +92,13 @@ class ProxySecurityMiddleware(BaseHTTPMiddleware):
                         "request_id": request_id,
                         "retry_after_seconds": self.limiter.window_seconds,
                     },
-                    headers={
-                        "X-Request-ID": request_id,
-                        "X-Process-Time-Ms": str(elapsed_ms),
-                        "X-RateLimit-Remaining": "0",
-                        "Retry-After": str(self.limiter.window_seconds),
-                    },
+                    headers=headers,
                 )
 
         response = await call_next(request)
         elapsed_ms = round((time.perf_counter() - start) * 1000, 3)
+        for header_name, header_val in SECURITY_HEADERS.items():
+            response.headers.setdefault(header_name, header_val)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
         if remaining is not None:
