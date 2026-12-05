@@ -1,31 +1,34 @@
-﻿# Role 2 — LLM-Guard FastAPI Proxy Gateway (proxy)
+# Role 2 ? LLM-Guard FastAPI Reverse Proxy Gateway (`proxy/`)
 
-Zero-Trust reverse proxy unifying **Role 5 (ml_rules)**, **Role 4 (dlp)**, **Role 6 (red_team)**, and **Role 1 (frontend)**.
+Enterprise Zero-Trust AI Firewall Proxy integrating **Role 5 (`ml_rules/`)**, **Role 4 (`dlp/`)**, and **Role 3 (`rbac_siem/`)**.
 
-## Request Security Pipeline
+## Key Features
 
-1. **Middleware (middleware.py):** Enforces per-client sliding-window rate limiting (HTTP 429) and attaches X-Request-ID & X-Process-Time-Ms tracing headers.
-2. **Layer 1 & 2 Firewall (ml_rules):** Fail-fast blocking of prompt injections, jailbreaks, and obfuscated payloads (<1ms).
-3. **Input DLP (dlp.sanitize_input):** Masks PII and secrets before forwarding to the upstream LLM.
-4. **Upstream LLM (llm_client.py):** OpenAI-compatible HTTP client with automatic local mock fallback when LLM_API_URL / LLM_API_KEY are unset.
-5. **Output DLP (dlp.validate_output):** Redacts leaked sensitive data from LLM responses before returning to the user.
+* **Defense-in-Depth Pipeline (`proxy/pipeline.py`):** Fail-fast prompt firewall (`HTTP 403`) -> Input DLP masking -> Upstream OpenAI-compatible LLM (or deterministic local mock fallback) -> Output DLP redaction -> SIEM audit logging.
+* **Security Middleware (`proxy/middleware.py`):** Per-client sliding-window rate limiting (`HTTP 429`), `X-Request-ID` & `X-Process-Time-Ms` tracing, and strict HTTP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`).
+* **RBAC Authorization (`proxy/auth.py`):** Enforces `rbac_siem.rbac` permissions via `X-User-ID` and `X-User-Role` headers (set `LLM_GUARD_ENFORCE_RBAC=true` for strict mode).
+* **SIEM Audit Bridge (`proxy/siem_bridge.py`):** Thread-safe SQLite audit logging, analytics summaries, and OWASP-safe CSV/JSON log exports.
 
-## API Endpoints
+## Endpoints
 
-| Method | Endpoint | Purpose |
-| :--- | :--- | :--- |
-| GET | /health | Service health, active modules, and current policy (exempt from rate limit) |
-| GET | /v1/stats | Live telemetry (total, allowed, blocked, PII redactions, block rate, avg latency) |
-| POST | /v1/chat | Full Zero-Trust LLM proxy (returns HTTP 403 on firewall block) |
-| POST | /redteam/check | Dedicated Red Team endpoint (always returns HTTP 200 with blocked: bool) |
-| GET / PUT | /v1/policy | Read or dynamically update live sensitivity, max_length, and custom keywords |
+| Method | Endpoint | Permission | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | Health check, active modules, and active policy |
+| `GET` | `/v1/rbac/me` | `VIEW_RBAC_STATUS` | Current user role and granted permissions |
+| `GET` | `/v1/stats` | `VIEW_DASHBOARD` | Live telemetry snapshot for dashboard stat cards |
+| `GET` | `/v1/logs` | `VIEW_LOGS` | Query structured SIEM logs (`severity`, `event_type`, `limit`, `offset`) |
+| `GET` | `/v1/logs/blocked` | `VIEW_LOGS` | Query blocked prompt and jailbreak SIEM events |
+| `GET` | `/v1/logs/summary` | `VIEW_LOGS` | Aggregated SIEM counts by severity and event type |
+| `GET` | `/v1/logs/export` | `VIEW_LOGS` | Download SIEM logs as formula-safe `csv` or `json` (`?format=csv`) |
+| `POST` | `/v1/chat` | Public | Main Zero-Trust LLM proxy endpoint (`HTTP 403` on block) |
+| `POST` | `/v1/batch` | `VIEW_DASHBOARD` | Batch prompt evaluation with aggregate stats |
+| `POST` | `/redteam/check` | Public | Role 6 Red Team simulator endpoint (`HTTP 200` with `blocked: bool`) |
+| `GET / PUT` | `/v1/policy` | `VIEW_SYSTEM_CONFIG` / `MODIFY_FIREWALL_CONFIG` | Read or dynamically update firewall policy |
+| `POST` | `/v1/policy/reset` | `MODIFY_FIREWALL_CONFIG` | Reset active policy to `default_policy.json` (SIEM audited) |
 
-## Local Run & Verification
+## Quick Run
 
-~~~powershell
-# Start proxy gateway on port 8000
-.\.venv\Scripts\python.exe -m uvicorn proxy.main:app --reload --port 8000
-
-# Run full integration test suite
-.\.venv\Scripts\python.exe -m pytest proxy/ ml_rules/ dlp/ red_team/ -v
-~~~
+```powershell
+uvicorn proxy.main:app --reload --port 8000
+pytest proxy/ -v
+```

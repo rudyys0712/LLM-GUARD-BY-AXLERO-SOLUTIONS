@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Proxy%20Gateway-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-SOC%20Dashboard-61DAFB?logo=react&logoColor=black)
-![Tests](https://img.shields.io/badge/Pytest-301%20Passed-2EA44F?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/Pytest-306%20Passed-2EA44F?logo=pytest&logoColor=white)
 ![Security](https://img.shields.io/badge/OWASP-LLM%20Top%2010-red)
 
 **LLM-Guard** is a modular, Zero-Trust security proxy built by **Axlero Solutions** to protect enterprise LLM deployments against prompt injections, adversarial jailbreaks, obfuscated payloads, and sensitive data leaks (PII/secrets).
@@ -75,7 +75,7 @@ Client / Dashboard
 
 ## Verified Security Benchmarks & Test Coverage
 
-* **Full Backend Test Suite:** `301 / 301` `pytest` tests passing across `proxy/`, `ml_rules/`, `dlp/`, `red_team/`, and `rbac_siem/`.
+* **Full Backend Test Suite:** `306 / 306` `pytest` tests passing across `proxy/`, `ml_rules/`, `dlp/`, `red_team/`, and `rbac_siem/`.
 * **Jailbreak Block Rate:** `100.0%` (`20/20` attacks blocked ? exceeds the `>=95%` target).
 * **False Positive Rate:** `0.0%` (`0/10` benign prompts misclassified) and `8/8` Red Team dataset expectations matched (including `RT007`).
 * **Average Firewall Latency:** `< 0.5 ms` per prompt.
@@ -92,6 +92,7 @@ Client / Dashboard
 | `GET` | `/v1/logs` | Query structured SIEM security audit logs (`limit`, `offset`, `severity`, `event_type`) |
 | `GET` | `/v1/logs/blocked` | Query blocked prompt and jailbreak SIEM events for the SOC dashboard |
 | `GET` | `/v1/logs/summary` | Aggregated SIEM counts by severity and event type for SOC dashboard charts |
+| `GET` | `/v1/logs/export` | Download SIEM audit logs as formula-safe CSV or JSON (`?format=csv\|json`) |
 | `POST` | `/v1/chat` | Full Zero-Trust LLM proxy pipeline (returns `HTTP 403` on firewall block) |
 | `POST` | `/v1/batch` | Batch prompt evaluation through Role 5 with aggregate statistics |
 | `POST` | `/redteam/check` | Red Team evaluation endpoint (always returns `HTTP 200` with `blocked: bool`) |
@@ -129,4 +130,10 @@ By default, `proxy/llm_client.py` uses a deterministic local mock LLM so the ful
 $env:LLM_API_URL = "https://api.openai.com/v1/chat/completions"
 $env:LLM_API_KEY = "your-api-key"
 $env:LLM_MODEL   = "gpt-4o-mini"
+```
+
+### 5. Run with Docker (Optional)
+```powershell
+docker build -t llm-guard-proxy .
+docker run --rm -p 8000:8000 llm-guard-proxy
 ```
