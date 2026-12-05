@@ -44,6 +44,18 @@ def _map_severity(raw: str | None, default: Severity = Severity.INFO) -> Severit
         return default
 
 
+
+def sanitize_csv_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula injection (OWASP CSV Injection)."""
+    if value is None:
+        return ""
+    text = str(value)
+    dangerous_prefixes = ("=", "+", "-", "@", chr(9), chr(13))
+    if text and text[0] in dangerous_prefixes:
+        return "'" + text
+    return text
+
+
 class ProxySIEMBridge:
     """Thread-safe wrapper around Role 3 SIEMStorage and SIEMLogger."""
 
@@ -278,3 +290,57 @@ class ProxySIEMBridge:
             "by_severity": by_severity,
             "by_event_type": by_event_type,
         }
+
+
+    def export_logs_csv(
+        self,
+        *,
+        event_type: EventType | str | list[EventType] | None = None,
+        severity: Severity | str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> str:
+        import csv
+        import io
+        import json
+
+        data = self.query_logs(
+            event_type=event_type,
+            severity=severity,
+            limit=limit,
+            offset=offset,
+        )
+        fieldnames = [
+            "event_id",
+            "timestamp",
+            "event_type",
+            "severity",
+            "status",
+            "action",
+            "source",
+            "user_id",
+            "user_role",
+            "reason",
+            "metadata",
+        ]
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in data["logs"]:
+            meta_json = json.dumps(row.get("metadata") or {}, sort_keys=True, ensure_ascii=False)
+            writer.writerow(
+                {
+                    "event_id": sanitize_csv_cell(row.get("event_id")),
+                    "timestamp": sanitize_csv_cell(row.get("timestamp")),
+                    "event_type": sanitize_csv_cell(row.get("event_type")),
+                    "severity": sanitize_csv_cell(row.get("severity")),
+                    "status": sanitize_csv_cell(row.get("status")),
+                    "action": sanitize_csv_cell(row.get("action")),
+                    "source": sanitize_csv_cell(row.get("source")),
+                    "user_id": sanitize_csv_cell(row.get("user_id")),
+                    "user_role": sanitize_csv_cell(row.get("user_role")),
+                    "reason": sanitize_csv_cell(row.get("reason")),
+                    "metadata": sanitize_csv_cell(meta_json),
+                }
+            )
+        return buf.getvalue()

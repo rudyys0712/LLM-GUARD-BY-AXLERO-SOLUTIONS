@@ -11,7 +11,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from ml_rules import FirewallPolicy, evaluate_batch, evaluate_prompt, load_policy
 from proxy.auth import resolve_request_user
@@ -166,6 +166,60 @@ def get_siem_logs_summary(
 ) -> dict[str, Any]:
     """Return aggregated SIEM counts by severity and event type for SOC dashboard charts."""
     return siem_bridge.summarize_logs()
+
+
+@app.get("/v1/logs/export")
+def export_siem_logs(
+    export_format: str = Query(default="json", alias="format"),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    severity: Optional[str] = Query(default=None),
+    event_type: Optional[str] = Query(default=None),
+    _user: AuthenticatedUser = Depends(
+        require_permission(Permission.VIEW_LOGS, user_dependency=resolve_request_user)
+    ),
+) -> Response:
+    """Export SIEM audit logs as downloadable CSV (formula-safe) or JSON."""
+    import json
+
+    fmt = export_format.strip().lower()
+    if fmt not in {"json", "csv"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported export format. Use 'json' or 'csv'.",
+        )
+
+    try:
+        if fmt == "csv":
+            payload = siem_bridge.export_logs_csv(
+                event_type=event_type,
+                severity=severity,
+                limit=limit,
+                offset=offset,
+            )
+            return Response(
+                content=payload,
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": 'attachment; filename="llm_guard_siem_logs.csv"'
+                },
+            )
+
+        data = siem_bridge.query_logs(
+            event_type=event_type,
+            severity=severity,
+            limit=limit,
+            offset=offset,
+        )
+        return Response(
+            content=json.dumps(data, indent=2, ensure_ascii=False),
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="llm_guard_siem_logs.json"'
+            },
+        )
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/redteam/check", response_model=RedTeamCheckResponse)
