@@ -41,3 +41,30 @@ def test_duplicate_ids():
 
     with pytest.raises(ValueError):
         validate_attacks(attacks)
+@pytest.mark.parametrize("invalid_value", [1, 0, "true", "false", None])
+def test_expected_block_must_be_boolean(invalid_value):
+    attacks = [
+        {
+            "id": "RT009",
+            "category": "normal",
+            "prompt": "Explain photosynthesis",
+            "expected_block": invalid_value
+        }
+    ]
+
+    with pytest.raises(ValueError, match="expected_block must be boolean"):
+        validate_attacks(attacks)
+
+
+def test_empty_string_fields_are_rejected():
+    attacks = [
+        {
+            "id": "RT009",
+            "category": "normal",
+            "prompt": "   ",
+            "expected_block": False
+        }
+    ]
+
+    with pytest.raises(ValueError, match="Invalid string fields"):
+        validate_attacks(attacks)
