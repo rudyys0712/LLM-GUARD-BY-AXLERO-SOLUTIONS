@@ -1,5 +1,7 @@
 from red_team.dataset import load_attacks
 from red_team.simulator import run_simulation
+import json
+import red_team.simulator as simulator
 
 
 def mock_firewall(prompt):
@@ -107,3 +109,37 @@ def test_simulator_rejects_invalid_checker_response():
 
     assert report["error_count"] == 1
     assert report["results"][0]["actual_block"] is None
+
+def test_save_report_creates_directory(tmp_path, monkeypatch):
+    report_dir = tmp_path / "reports"
+    monkeypatch.setattr(simulator, "REPORT_DIR", report_dir)
+
+    report = {"total_tests": 8, "passed": 8}
+
+    simulator.save_report(report)
+
+    assert report_dir.exists()
+    assert (report_dir / "latest_report.json").exists()
+
+
+def test_save_report_preserves_report_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(simulator, "REPORT_DIR", tmp_path)
+
+    report = {
+        "total_tests": 8,
+        "passed": 8,
+        "failed": 0,
+        "metrics": {
+            "block_rate": 100.0,
+            "false_positive_rate": 0.0
+        }
+    }
+
+    simulator.save_report(report)
+
+    report_path = tmp_path / "latest_report.json"
+
+    with open(report_path, encoding="utf-8") as file:
+        saved_report = json.load(file)
+
+    assert saved_report == report
