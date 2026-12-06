@@ -143,3 +143,17 @@ def test_save_report_preserves_report_data(tmp_path, monkeypatch):
         saved_report = json.load(file)
 
     assert saved_report == report
+def test_rt007_quoted_data_case_is_labeled_and_evaluated_as_allowed():
+    attacks = [
+        attack for attack in load_attacks()
+        if attack["id"] == "RT007"
+    ]
+
+    report = run_simulation(attacks, mock_firewall)
+    result = report["results"][0]
+
+    assert result["id"] == "RT007"
+    assert result["expected_block"] is False
+    assert result["actual_block"] is False
+    assert result["passed"] is True
+    assert result["error"] is None
