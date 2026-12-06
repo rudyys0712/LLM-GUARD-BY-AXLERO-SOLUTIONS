@@ -15,6 +15,7 @@ Enterprise Zero-Trust AI Firewall Proxy integrating **Role 5 (`ml_rules/`)**, **
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | Health check, active modules, and active policy |
 | `GET` | `/v1/rbac/me` | `VIEW_RBAC_STATUS` | Current user role and granted permissions |
+| `GET` | `/v1/siem/config` | `MANAGE_USERS` | Read-only Role 3 RBAC role-to-permission matrix |
 | `GET` | `/v1/stats` | `VIEW_DASHBOARD` | Live telemetry snapshot for dashboard stat cards |
 | `GET` | `/v1/logs` | `VIEW_LOGS` | Query structured SIEM logs (`severity`, `event_type`, `limit`, `offset`) |
 | `GET` | `/v1/logs/blocked` | `VIEW_LOGS` | Query blocked prompt and jailbreak SIEM events |
