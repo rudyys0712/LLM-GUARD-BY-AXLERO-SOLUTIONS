@@ -28,9 +28,11 @@ from proxy.schemas import (
 )
 from proxy.siem_bridge import ProxySIEMBridge
 from proxy.telemetry import ProxyTelemetry
+from rbac_siem.api.config import router as rbac_config_router
 from rbac_siem.rbac import (
     AuthenticatedUser,
     Permission,
+    get_current_user,
     get_role_permissions,
     register_exception_handlers,
     require_permission,
@@ -52,6 +54,8 @@ app = FastAPI(
 )
 
 register_exception_handlers(app)
+app.dependency_overrides[get_current_user] = resolve_request_user
+app.include_router(rbac_config_router)
 app.add_middleware(ProxySecurityMiddleware, limiter=rate_limiter)
 app.add_middleware(
     CORSMiddleware,
