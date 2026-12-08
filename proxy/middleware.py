@@ -1,6 +1,7 @@
-"""Sliding-Window Rate Limiter, Security Headers & Request-ID Middleware for LLM-Guard Proxy."""
+"""Sliding-Window Rate Limiter, DoS Payload Guard & Security Headers Middleware."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -12,6 +13,8 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 EXEMPT_PATHS = frozenset({"/health", "/docs", "/openapi.json", "/redoc"})
+MAX_REQUEST_BODY_BYTES = 65_536  # 64 KB OWASP LLM04 DoS guard
+BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 SECURITY_HEADERS: dict[str, str] = {
     "X-Content-Type-Options": "nosniff",
@@ -59,22 +62,62 @@ class SlidingWindowRateLimiter:
 
 
 class ProxySecurityMiddleware(BaseHTTPMiddleware):
-    """Attaches X-Request-ID, latency, and security headers while enforcing rate limits."""
+    """Enforces DoS body limits (incl. chunked), rate limits, tracing, and security headers."""
 
-    def __init__(self, app, limiter: SlidingWindowRateLimiter) -> None:
+    def __init__(
+        self,
+        app,
+        limiter: SlidingWindowRateLimiter,
+        max_body_bytes: int = MAX_REQUEST_BODY_BYTES,
+    ) -> None:
         super().__init__(app)
         self.limiter = limiter
+        self.max_body_bytes = max(1024, int(max_body_bytes))
+
+    def _payload_too_large_response(self, request_id: str, start: float) -> JSONResponse:
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 3)
+        headers = {
+            **SECURITY_HEADERS,
+            "X-Request-ID": request_id,
+            "X-Process-Time-Ms": str(elapsed_ms),
+        }
+        return JSONResponse(
+            status_code=413,
+            content={
+                "detail": f"Request payload too large. Maximum allowed size is {self.max_body_bytes} bytes.",
+                "request_id": request_id,
+                "max_bytes": self.max_body_bytes,
+            },
+            headers=headers,
+        )
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         start = time.perf_counter()
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
 
+        # 1. Fail-fast Content-Length DoS guard
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self.max_body_bytes:
+                    return self._payload_too_large_response(request_id, start)
+            except ValueError:
+                pass
+        elif request.method in BODY_METHODS:
+            # 2. Defend against Transfer-Encoding: chunked bypass (missing Content-Length)
+            body = await request.body()
+            if len(body) > self.max_body_bytes:
+                return self._payload_too_large_response(request_id, start)
+
+        # 3. Sliding-window rate limiting (optional strict IP mode blocks X-Client-ID spoofing)
         remaining: int | None = None
         if request.url.path not in EXEMPT_PATHS:
-            client_key = (
-                request.headers.get("X-Client-ID")
-                or (request.client.host if request.client else "unknown")
+            strict_ip = (
+                os.getenv("LLM_GUARD_STRICT_IP_RATE_LIMIT", "false").strip().lower()
+                == "true"
             )
+            client_ip = request.client.host if request.client else "unknown"
+            client_key = client_ip if strict_ip else (request.headers.get("X-Client-ID") or client_ip)
             allowed, remaining = self.limiter.check(client_key)
             if not allowed:
                 elapsed_ms = round((time.perf_counter() - start) * 1000, 3)
