@@ -5,8 +5,8 @@ Enterprise Zero-Trust AI Firewall Proxy integrating **Role 5 (`ml_rules/`)**, **
 ## Key Features
 
 * **Defense-in-Depth Pipeline (`proxy/pipeline.py`):** Fail-fast prompt firewall (`HTTP 403`) -> Input DLP masking -> Upstream OpenAI-compatible LLM (or deterministic local mock fallback) -> Output DLP redaction -> SIEM audit logging.
-* **Security Middleware (`proxy/middleware.py`):** Per-client sliding-window rate limiting (`HTTP 429`), `X-Request-ID` & `X-Process-Time-Ms` tracing, and strict HTTP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`).
-* **RBAC Authorization (`proxy/auth.py`):** Enforces `rbac_siem.rbac` permissions via `X-User-ID` and `X-User-Role` headers (set `LLM_GUARD_ENFORCE_RBAC=true` for strict mode).
+* **Security Middleware (`proxy/middleware.py`):** Per-client sliding-window rate limiting (`HTTP 429`, with `LLM_GUARD_STRICT_IP_RATE_LIMIT=true` anti-spoofing), 64 KB OWASP LLM04 payload size guard (`HTTP 413`, incl. `Transfer-Encoding: chunked` defense), `X-Request-ID` & `X-Process-Time-Ms` tracing, and strict HTTP security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`).
+* **RBAC Authorization (`proxy/auth.py`):** Enforces `rbac_siem.rbac` permissions via `X-User-ID` and `X-User-Role` headers (set `LLM_GUARD_API_KEYS` for constant-time server-side API key auth, or `LLM_GUARD_ENFORCE_RBAC=true` for strict header mode).
 * **SIEM Audit Bridge (`proxy/siem_bridge.py`):** Thread-safe SQLite audit logging, analytics summaries, and OWASP-safe CSV/JSON log exports.
 
 ## Endpoints
