@@ -26,3 +26,8 @@ Sub-millisecond prompt-injection and jailbreak defense engine covering **OWASP L
 pytest ml_rules/ -v
 python ml_rules/benchmark.py
 ```
+
+### Hardened Evasion Normalization (`normalizer.py`)
+- Strips zero-width characters, soft hyphens (`\u00ad`), and Trojan-Source BiDi overrides.
+- Folds Unicode NFKC plus Cyrillic/Greek confusable homoglyphs.
+- Decodes single/double URL percent-encoding, embedded Base64, raw Hex, and `\xHH` escape payloads without flagging benign SHA-256 hashes.
