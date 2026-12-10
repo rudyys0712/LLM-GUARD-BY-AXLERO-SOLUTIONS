@@ -71,3 +71,40 @@ def test_detect_api_key():
         "Token: sk-1234567890abcdefghijklmnop"
     )
     assert any(item["type"] == "API_KEY" for item in findings)
+
+
+def test_detect_aadhaar():
+    # Synthetic number with a valid Verhoeff checksum.
+    findings = detect_sensitive_data("ID: 123456789010")
+
+    assert any(item["type"] == "AADHAAR" for item in findings)
+
+
+def test_reject_invalid_aadhaar_checksum():
+    findings = detect_sensitive_data("ID: 123456789011")
+
+    assert not any(item["type"] == "AADHAAR" for item in findings)
+
+
+def test_detect_pan():
+    findings = detect_sensitive_data("PAN: ABCDE1234F")
+
+    assert any(item["type"] == "PAN" for item in findings)
+
+
+def test_reject_invalid_pan_format():
+    findings = detect_sensitive_data("PAN: ABC123")
+
+    assert not any(item["type"] == "PAN" for item in findings)
+
+
+def test_mask_aadhaar_and_pan():
+    result = mask_sensitive_data(
+        "Aadhaar: 123456789010, PAN: ABCDE1234F"
+    )
+
+    assert "[REDACTED_AADHAAR]" in result["sanitized_text"]
+    assert "[REDACTED_PAN]" in result["sanitized_text"]
+
+    assert "123456789010" not in result["sanitized_text"]
+    assert "ABCDE1234F" not in result["sanitized_text"]
