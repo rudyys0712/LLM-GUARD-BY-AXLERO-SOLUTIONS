@@ -33,3 +33,8 @@ Enterprise Zero-Trust AI Firewall Proxy integrating **Role 5 (`ml_rules/`)**, **
 uvicorn proxy.main:app --reload --port 8000
 pytest proxy/ -v
 ```
+
+### HTTP Protocol & Header Hardening
+- Sanitizes inbound `X-Request-ID` headers against log/header injection (`^[A-Za-z0-9._-]{1,64}$`).
+- Rejects malformed or negative `Content-Length` headers with `HTTP 400`.
+- Enforces API `Content-Security-Policy`, `Permissions-Policy`, and `X-Permitted-Cross-Domain-Policies` headers.
