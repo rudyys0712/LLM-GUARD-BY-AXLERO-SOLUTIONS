@@ -19,7 +19,7 @@ def test_admin_can_read_siem_rbac_config() -> None:
     rate_limiter.reset()
     resp = client.get(
         "/v1/siem/config",
-        headers={"X-User-ID": "sec-admin", "X-User-Role": "ADMIN"},
+        headers={"X-User-ID": "sec-admin", "X-User-Role": "ADMIN", "X-API-Key": "test-admin-key"},
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -36,7 +36,7 @@ def test_analyst_cannot_read_siem_rbac_config() -> None:
     rate_limiter.reset()
     resp = client.get(
         "/v1/siem/config",
-        headers={"X-User-ID": "soc-analyst", "X-User-Role": "ANALYST"},
+        headers={"X-User-ID": "soc-analyst", "X-User-Role": "ANALYST", "X-API-Key": "test-analyst-key"},
     )
     assert resp.status_code == 403
 
@@ -45,7 +45,7 @@ def test_viewer_cannot_read_siem_rbac_config() -> None:
     rate_limiter.reset()
     resp = client.get(
         "/v1/siem/config",
-        headers={"X-User-ID": "soc-viewer", "X-User-Role": "VIEWER"},
+        headers={"X-User-ID": "soc-viewer", "X-User-Role": "VIEWER", "X-API-Key": "test-viewer-key"},
     )
     assert resp.status_code == 403
 

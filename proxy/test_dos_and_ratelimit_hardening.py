@@ -55,9 +55,9 @@ def test_strict_ip_rate_limit_blocks_client_id_header_rotation(monkeypatch) -> N
     monkeypatch.setenv("LLM_GUARD_STRICT_IP_RATE_LIMIT", "true")
     rate_limiter.configure(max_requests=2, window_seconds=60)
     try:
-        r1 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-1"})
-        r2 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-2"})
-        r3 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-3"})
+        r1 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-1", "X-API-Key": "test-admin-key"})
+        r2 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-2", "X-API-Key": "test-admin-key"})
+        r3 = client.get("/v1/stats", headers={"X-Client-ID": "attacker-rot-3", "X-API-Key": "test-admin-key"})
         assert r1.status_code == 200
         assert r2.status_code == 200
         assert r3.status_code == 429

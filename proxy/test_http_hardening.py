@@ -38,7 +38,7 @@ def test_malformed_or_negative_content_length_rejected_with_400() -> None:
 
 def test_api_responses_enforce_strict_csp_and_permissions_policy() -> None:
     rate_limiter.reset()
-    api_resp = client.get("/v1/stats")
+    api_resp = client.get("/v1/stats", headers={"X-API-Key": "test-admin-key"})
     assert api_resp.status_code == 200
     assert api_resp.headers.get("Content-Security-Policy") == "default-src 'none'; frame-ancestors 'none'"
     assert api_resp.headers.get("Permissions-Policy") == "geolocation=(), microphone=(), camera=()"
@@ -53,9 +53,9 @@ def test_x_forwarded_for_rotation_cannot_bypass_strict_ip_rate_limit(monkeypatch
     monkeypatch.setenv("LLM_GUARD_STRICT_IP_RATE_LIMIT", "true")
     rate_limiter.configure(max_requests=2, window_seconds=60)
     try:
-        r1 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.1"})
-        r2 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.2"})
-        r3 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.3"})
+        r1 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.1", "X-API-Key": "test-admin-key"})
+        r2 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.2", "X-API-Key": "test-admin-key"})
+        r3 = client.get("/v1/stats", headers={"X-Forwarded-For": "203.0.113.3", "X-API-Key": "test-admin-key"})
         assert r1.status_code == 200
         assert r2.status_code == 200
         assert r3.status_code == 429

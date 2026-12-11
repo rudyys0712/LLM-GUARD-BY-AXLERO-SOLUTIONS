@@ -95,6 +95,7 @@ def test_dynamic_policy_update_affects_live_proxy() -> None:
         update_resp = client.put(
             "/v1/policy",
             json={"extra_banned_keywords": ["project nebula"]},
+            headers={"X-API-Key": "test-admin-key"},
         )
         assert update_resp.status_code == 200
         assert "project nebula" in update_resp.json()["extra_banned_keywords"]

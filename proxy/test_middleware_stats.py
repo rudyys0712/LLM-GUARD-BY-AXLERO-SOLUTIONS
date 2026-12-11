@@ -32,7 +32,7 @@ def test_custom_request_id_is_echoed_back() -> None:
 def test_rate_limiter_enforces_429_when_exceeded() -> None:
     rate_limiter.configure(max_requests=2, window_seconds=60)
     try:
-        headers = {"X-Client-ID": "rate-limit-test-client"}
+        headers = {"X-Client-ID": "rate-limit-test-client", "X-API-Key": "test-admin-key"}
         r1 = client.get("/v1/policy", headers=headers)
         r2 = client.get("/v1/policy", headers=headers)
         r3 = client.get("/v1/policy", headers=headers)
@@ -74,7 +74,7 @@ def test_stats_endpoint_tracks_allowed_blocked_and_pii_requests() -> None:
         headers={"X-Client-ID": "stats-test-client"},
     )
 
-    stats = client.get("/v1/stats", headers={"X-Client-ID": "stats-test-client"}).json()
+    stats = client.get("/v1/stats", headers={"X-Client-ID": "stats-test-client", "X-API-Key": "test-admin-key"}).json()
     assert stats["total_requests"] == 2
     assert stats["allowed_requests"] == 1
     assert stats["blocked_requests"] == 1
