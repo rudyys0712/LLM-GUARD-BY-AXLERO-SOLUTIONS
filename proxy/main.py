@@ -1,6 +1,7 @@
 """Role 2 ? LLM-Guard FastAPI Reverse Proxy Gateway."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -57,13 +58,33 @@ register_exception_handlers(app)
 app.dependency_overrides[get_current_user] = resolve_request_user
 app.include_router(rbac_config_router)
 app.add_middleware(ProxySecurityMiddleware, limiter=rate_limiter)
+def _get_allowed_origins() -> list[str]:
+    """Read explicit CORS origins from LLM_GUARD_ALLOWED_ORIGINS (no wildcard + credentials)."""
+    raw = os.getenv(
+        "LLM_GUARD_ALLOWED_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
+    )
+    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    return origins or ["http://localhost:3000"]
+
+
+_ALLOWED_ORIGINS = _get_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_credentials="*" not in _ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Client-ID", "X-Request-ID"],
 )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request, exc: Exception) -> JSONResponse:
+    """Prevent internal stack-trace or file-path leakage (CWE-209) on unhandled errors."""
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error."},
+    )
 
 _ACTIVE_POLICY: FirewallPolicy = load_policy()
 
