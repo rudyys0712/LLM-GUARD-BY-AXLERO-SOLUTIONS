@@ -1,7 +1,16 @@
-"""RBAC Authentication & Dependency Bridge between Role 2 (proxy) and Role 3 (rbac_siem)."""
+"""RBAC Authentication & Dependency Bridge between Role 2 (proxy) and Role 3 (rbac_siem).
+
+Identity and role come only from the server-side API key registry in
+``LLM_GUARD_API_KEYS``. Request headers such as ``X-User-ID`` and
+``X-User-Role`` are never read. If the registry is missing or malformed, every
+request that depends on this module is rejected with HTTP 401 (fail closed).
+
+Permission checks (HTTP 403) stay in ``rbac_siem.rbac.require_permission``.
+"""
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 from typing import Optional
 
@@ -13,29 +22,49 @@ from rbac_siem.rbac import (
     Role,
 )
 
+_logger = logging.getLogger(__name__)
 
-def _load_api_key_registry() -> list[tuple[str, Role, str]]:
+
+def _load_api_key_registry() -> list[tuple[bytes, AuthenticatedUser]]:
     """Parse server-side API keys from LLM_GUARD_API_KEYS.
 
-    Format: comma-separated entries of ``<secret_key>:<ROLE>[:<user_id>]``
-    Example: ``sk-admin-123:ADMIN:sec-admin,sk-viewer-456:VIEWER:soc-viewer``
-    """
-    raw = os.getenv("LLM_GUARD_API_KEYS", "").strip()
-    if not raw:
-        return []
+    Format: comma-separated entries of ``<secret_key>:<ROLE>[:<user_id>]``,
+    for example ``<admin-key>:ADMIN:sec-admin,<viewer-key>:VIEWER:soc-viewer``.
+    Keys cannot contain ``,`` or ``:``.
 
-    registry: list[tuple[str, Role, str]] = []
-    for entry in raw.split(","):
+    One invalid or duplicated entry rejects the whole registry, so that a
+    configuration mistake is never partly applied. Only the entry number is
+    logged, never its content.
+    """
+    registry: list[tuple[bytes, AuthenticatedUser]] = []
+    seen: set[bytes] = set()
+
+    entries = os.getenv("LLM_GUARD_API_KEYS", "").split(",")
+    for number, entry in enumerate(entries, start=1):
         item = entry.strip()
         if not item:
             continue
+
         parts = [p.strip() for p in item.split(":")]
-        if len(parts) < 2 or not parts[0]:
-            continue
-        secret_key = parts[0]
-        role = Role.parse(parts[1])
-        user_id = parts[2] if len(parts) >= 3 and parts[2] else f"key-{role.value.lower()}"
-        registry.append((secret_key, role, user_id))
+        try:
+            if len(parts) not in (2, 3) or not parts[0]:
+                raise ValueError
+            # surrogateescape keeps non-UTF-8 environment bytes from raising.
+            key = parts[0].encode("utf-8", "surrogateescape")
+            if key in seen:
+                raise ValueError
+            role = Role.parse(parts[1])
+            user_id = parts[2] if len(parts) == 3 and parts[2] else f"key-{role.value.lower()}"
+            user = AuthenticatedUser(user_id=user_id, role=role)
+        except ValueError:  # includes InvalidRoleError and InvalidIdentityError
+            _logger.error(
+                "LLM_GUARD_API_KEYS entry %d is invalid; rejecting all API keys",
+                number,
+            )
+            return []
+
+        seen.add(key)
+        registry.append((key, user))
     return registry
 
 
@@ -53,52 +82,38 @@ def _extract_presented_key(
 
 
 def resolve_request_user(
-    x_user_id: Optional[str] = Header(default=None, alias="X-User-ID"),
-    x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> AuthenticatedUser:
-    """Resolve an AuthenticatedUser for FastAPI routes backed by rbac_siem.rbac.
+    """Authenticate a request by API key (``X-API-Key`` or ``Authorization: Bearer``).
 
-    Security precedence:
-    1. If ``LLM_GUARD_API_KEYS`` is configured, server-side API key authentication is
-       strictly enforced using constant-time comparison (``hmac.compare_digest``), and
-       client-supplied ``X-User-Role`` headers are ignored to prevent role spoofing.
-    2. Otherwise, falls back to ``X-User-Role`` validation (with ``LLM_GUARD_ENFORCE_RBAC``
-       support) for local development and demo compatibility.
+    Returns the server-configured identity bound to the key.
+
+    Raises:
+        AuthenticationRequiredError: no key presented, or no usable registry (401).
+        HTTPException: the presented key is not recognised (401).
     """
     registry = _load_api_key_registry()
-    if registry:
-        presented = _extract_presented_key(x_api_key, authorization)
-        if not presented:
-            raise AuthenticationRequiredError()
+    if not registry:
+        _logger.warning("Authentication unavailable: no usable LLM_GUARD_API_KEYS")
+        raise AuthenticationRequiredError()
 
-        matched_role: Optional[Role] = None
-        matched_uid: Optional[str] = None
-        for secret_key, role, uid in registry:
-            if hmac.compare_digest(presented, secret_key):
-                matched_role = role
-                matched_uid = uid
+    presented = _extract_presented_key(x_api_key, authorization)
+    if not presented:
+        raise AuthenticationRequiredError()
 
-        if matched_role is None or matched_uid is None:
-            raise HTTPException(status_code=401, detail="Invalid API key")
-
-        return AuthenticatedUser(user_id=matched_uid, role=matched_role)
-
-    strict_mode = os.getenv("LLM_GUARD_ENFORCE_RBAC", "false").strip().lower() == "true"
-
-    if x_user_role is None:
-        if strict_mode:
-            raise AuthenticationRequiredError()
-        return AuthenticatedUser(user_id=(x_user_id or "local-admin"), role=Role.ADMIN)
-
+    # Compare bytes: compare_digest raises TypeError on non-ASCII str.
+    # Starlette decodes header values as latin-1, so this restores the wire bytes.
     try:
-        role = Role.parse(x_user_role)
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail="Invalid role header") from exc
+        candidate = presented.encode("latin-1")
+    except UnicodeEncodeError:
+        raise HTTPException(status_code=401, detail="Invalid API key") from None
 
-    user_id = (x_user_id or f"user-{role.value.lower()}").strip()
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid user identity")
+    matched: Optional[AuthenticatedUser] = None
+    for key, user in registry:
+        if hmac.compare_digest(candidate, key):
+            matched = user
 
-    return AuthenticatedUser(user_id=user_id, role=role)
+    if matched is None:
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    return matched
