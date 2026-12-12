@@ -31,3 +31,7 @@ python ml_rules/benchmark.py
 - Strips zero-width characters, soft hyphens (`\u00ad`), and Trojan-Source BiDi overrides.
 - Folds Unicode NFKC plus Cyrillic/Greek confusable homoglyphs.
 - Decodes single/double URL percent-encoding, embedded Base64, raw Hex, and `\xHH` escape payloads without flagging benign SHA-256 hashes.
+
+### OWASP LLM02 Output & Exfiltration Defenses (`rules_engine.py`)
+- `RULE_MARKDOWN_EXFILTRATION`: Blocks remote Markdown image data-exfiltration payloads (`![...](https://...?secret=...)` and template variables) while allowing static diagrams and standard links.
+- `RULE_HTML_XSS_INJECTION`: Blocks `<script>`, active `<iframe/svg/object>`, inline `on*=` event handlers, and `javascript:` URIs (including URL-encoded variants via `normalizer.py`).
