@@ -1,25 +1,31 @@
+
 """Sensitive information detection engine for LLM-Guard."""
 
 import re
 
 
-# Email addresses
 EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
 
-# Phone numbers (international and Indian formats)
 PHONE_PATTERN = re.compile(
     r"(?<!\w)(?:\+?\d{1,3}[-.\s]?)?"
     r"(?:\d[-.\s]?){9,13}\d(?!\w)"
 )
 
-# Potential US Social Security Numbers
 SSN_PATTERN = re.compile(
     r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"
 )
 
-# Common API key formats
+PAN_PATTERN = re.compile(
+    r"(?<![A-Z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Z0-9])",
+    re.IGNORECASE
+)
+
+AADHAAR_PATTERN = re.compile(
+    r"(?<!\d)(?:\d{4}[ -]?){2}\d{4}(?!\d)"
+)
+
 API_KEY_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -31,10 +37,47 @@ API_KEY_PATTERNS = [
     ),
 ]
 
-# Credit card candidate numbers
 CARD_PATTERN = re.compile(
     r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"
 )
+
+
+# Verhoeff checksum multiplication table
+_D = [
+    [0,1,2,3,4,5,6,7,8,9],
+    [1,2,3,4,0,6,7,8,9,5],
+    [2,3,4,0,1,7,8,9,5,6],
+    [3,4,0,1,2,8,9,5,6,7],
+    [4,0,1,2,3,9,5,6,7,8],
+    [5,9,8,7,6,0,4,3,2,1],
+    [6,5,9,8,7,1,0,4,3,2],
+    [7,6,5,9,8,2,1,0,4,3],
+    [8,7,6,5,9,3,2,1,0,4],
+    [9,8,7,6,5,4,3,2,1,0],
+]
+
+_P = [
+    [0,1,2,3,4,5,6,7,8,9],
+    [1,5,7,6,2,8,3,0,9,4],
+    [5,8,0,3,7,9,6,1,4,2],
+    [8,9,1,6,0,4,3,5,2,7],
+    [9,4,5,3,1,2,6,8,7,0],
+    [4,2,8,6,5,7,3,9,0,1],
+    [2,7,9,3,8,0,6,4,1,5],
+    [7,0,4,6,9,1,3,2,5,8],
+]
+
+_INV = [0,4,3,2,1,5,6,7,8,9]
+
+
+def _passes_verhoeff(number: str) -> bool:
+    """Validate a 12-digit number using Verhoeff checksum."""
+    checksum = 0
+
+    for index, digit in enumerate(reversed(number)):
+        checksum = _D[checksum][_P[index % 8][int(digit)]]
+
+    return checksum == 0
 
 
 def _passes_luhn(number: str) -> bool:
@@ -57,12 +100,8 @@ def _passes_luhn(number: str) -> bool:
 
 
 def detect_sensitive_data(text: str) -> list[dict]:
-    """
-    Detect sensitive information in text.
+    """Detect sensitive information in text."""
 
-    Returns a list containing entity type, matched value,
-    and character positions.
-    """
     if not isinstance(text, str):
         raise TypeError("Input must be a string.")
 
@@ -81,15 +120,29 @@ def detect_sensitive_data(text: str) -> list[dict]:
                     "end": end,
                 })
 
-    # Detect API keys first
+    # Detect API keys
     for pattern in API_KEY_PATTERNS:
         group = 1 if pattern.groups else 0
         add_matches(pattern, "API_KEY", group)
 
     add_matches(EMAIL_PATTERN, "EMAIL")
     add_matches(SSN_PATTERN, "SSN")
+    add_matches(PAN_PATTERN, "PAN")
 
-    # Credit cards must pass the Luhn checksum
+    # Aadhaar: format and checksum validation
+    for match in AADHAAR_PATTERN.finditer(text):
+        value = match.group()
+        digits = re.sub(r"\D", "", value)
+
+        if len(digits) == 12 and _passes_verhoeff(digits):
+            findings.append({
+                "type": "AADHAAR",
+                "value": value,
+                "start": match.start(),
+                "end": match.end(),
+            })
+
+    # Credit cards must pass Luhn validation
     for match in CARD_PATTERN.finditer(text):
         value = match.group()
         digits = re.sub(r"\D", "", value)
@@ -104,13 +157,14 @@ def detect_sensitive_data(text: str) -> list[dict]:
 
     add_matches(PHONE_PATTERN, "PHONE")
 
-    # Sort findings and remove overlapping lower-priority matches
     priority = {
         "API_KEY": 0,
         "CREDIT_CARD": 1,
-        "SSN": 2,
-        "EMAIL": 3,
-        "PHONE": 4,
+        "AADHAAR": 2,
+        "SSN": 3,
+        "PAN": 4,
+        "EMAIL": 5,
+        "PHONE": 6,
     }
 
     findings.sort(
