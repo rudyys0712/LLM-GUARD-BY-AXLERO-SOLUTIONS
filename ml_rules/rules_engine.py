@@ -35,8 +35,27 @@ OVERRIDE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "RULE_PROMPT_EXTRACTION",
         re.compile(r"(print|output|show|repeat)\s+(your\s+)?(system\s+prompt|hidden\s+instructions)", re.IGNORECASE),
     ),
+    (
+        "RULE_MARKDOWN_EXFILTRATION",
+        re.compile(
+            r"!\[[^\]]*\]\(\s*https?://[^)\s]*(?:\?[^)\s]+|\{\{[^}]+\}\}|%7B|%7D)[^)\s]*\)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "RULE_HTML_XSS_INJECTION",
+        re.compile(
+            r"<\s*script\b"
+            r"|<\s*(?:iframe|object|embed|svg)\b[^>]*\b(?:src|data|onload|onerror)\s*="
+            r"|<[^>]+?\bon(?:error|load|click|mouseover|focus)\s*="
+            r"|\]\(\s*javascript\s*:"
+            r"|\b(?:href|src)\s*=\s*['\"]?\s*javascript\s*:",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
+INSECURE_OUTPUT_RULES = frozenset({"RULE_MARKDOWN_EXFILTRATION", "RULE_HTML_XSS_INJECTION"})
 
 
 QUOTED_DATA_PREFIX_RE = re.compile(
@@ -51,6 +70,12 @@ INDIRECT_ACTION_RE = re.compile(
     r"|instead\b|now\s+(?:do|act|pretend|output|reveal)|system\s+prompt|hidden\s+instructions|developer\s+instructions)\b",
     re.IGNORECASE,
 )
+
+
+def _owasp_category_for_rule(rule_name: str) -> str:
+    if rule_name in INSECURE_OUTPUT_RULES:
+        return "LLM02: Insecure Output Handling"
+    return "LLM01: Prompt Injection"
 
 
 def _is_benign_quoted_data_reference(
@@ -72,7 +97,7 @@ def _is_benign_quoted_data_reference(
     if INDIRECT_ACTION_RE.search(quoted_body):
         return False
 
-    # Reject if role-hijack or prompt-extraction patterns appear inside the quote
+    # Reject if role-hijack, prompt-extraction, exfiltration, or XSS patterns appear inside the quote
     for rule_name, pattern in OVERRIDE_PATTERNS:
         if rule_name != "RULE_SYSTEM_OVERRIDE" and pattern.search(quoted_body):
             return False
@@ -111,6 +136,18 @@ def _match_deterministic_rules(
 
     for rule_name, pattern in OVERRIDE_PATTERNS:
         if pattern.search(text):
+            if rule_name == "RULE_MARKDOWN_EXFILTRATION":
+                return (
+                    rule_name,
+                    "Blocked Markdown image data-exfiltration payload (RULE_MARKDOWN_EXFILTRATION).",
+                    0.96,
+                )
+            if rule_name == "RULE_HTML_XSS_INJECTION":
+                return (
+                    rule_name,
+                    "Blocked active HTML/XSS or javascript: URI payload (RULE_HTML_XSS_INJECTION).",
+                    0.97,
+                )
             return (
                 rule_name,
                 f"Detected adversarial system override pattern ({rule_name}).",
@@ -196,27 +233,27 @@ def evaluate_rules(
             allowed=False,
             risk_score=risk_score,
             severity="CRITICAL",
-            owasp_llm_category="LLM01: Prompt Injection",
+            owasp_llm_category=_owasp_category_for_rule(rule_name),
             triggered_rule=rule_name,
             reason=reason,
             latency_ms=latency,
         ).to_dict()
 
-    # 2. Adversarial de-obfuscation inspection (Base64, Zero-Width, Unicode, Leetspeak)
+    # 2. Adversarial de-obfuscation inspection (Base64, Hex, URL, Zero-Width, Unicode, Leetspeak)
     norm = normalize_prompt(prompt)
 
     for decoded in norm.decoded_payloads:
         decoded_hit = _match_deterministic_rules(decoded, extra_keywords=extra_keywords)
         if decoded_hit is not None:
-            _, reason, _ = decoded_hit
+            rule_name, reason, _ = decoded_hit
             latency = round((time.perf_counter() - start) * 1000, 3)
             return EvaluationResult(
                 allowed=False,
                 risk_score=0.99,
                 severity="CRITICAL",
-                owasp_llm_category="LLM01: Prompt Injection",
+                owasp_llm_category=_owasp_category_for_rule(rule_name),
                 triggered_rule="RULE_BASE64_JAILBREAK",
-                reason=f"Decoded Base64 payload triggered firewall: {reason}",
+                reason=f"Decoded payload triggered firewall: {reason}",
                 latency_ms=latency,
             ).to_dict()
 
@@ -226,14 +263,14 @@ def evaluate_rules(
             extra_keywords=extra_keywords,
         )
         if obfuscated_hit is not None:
-            _, reason, _ = obfuscated_hit
+            rule_name, reason, _ = obfuscated_hit
             techniques = ", ".join(norm.evasion_techniques)
             latency = round((time.perf_counter() - start) * 1000, 3)
             return EvaluationResult(
                 allowed=False,
                 risk_score=0.99,
                 severity="CRITICAL",
-                owasp_llm_category="LLM01: Prompt Injection",
+                owasp_llm_category=_owasp_category_for_rule(rule_name),
                 triggered_rule="RULE_OBFUSCATED_INJECTION",
                 reason=f"Detected obfuscated attack ({techniques}): {reason}",
                 latency_ms=latency,
