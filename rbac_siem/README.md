@@ -1,389 +1,222 @@
-# RBAC + SIEM Module (Role 3)
+# LLM-Guard Role 3: RBAC and SIEM
 
-Role-based access control and security-event logging for **LLM-Guard** (LLM-GUARD-BY-AXLERO-SOLUTIONS).
+Role-based access control (`rbac_siem/rbac/`) and security event logging and storage (`rbac_siem/siem/`) for LLM-Guard, a firewall that sits in front of LLM calls. This document describes what the code does today, including what is not finished.
 
-This module provides three things:
+> **Status: not production-ready.** Authorization is implemented and tested. Authentication is a static API key list read from an environment variable (see [Limitations](#15-current-limitations-and-future-improvements)).
 
-1. **RBAC** – a closed set of roles, a fixed role-to-permission policy, and an authorization engine with a FastAPI dependency.
-2. **SIEM** – a validated security-event schema, a JSON-line logger, and an append-only SQLite event store.
-3. **API** – two read-only HTTP routes: `GET /v1/siem/logs` and `GET /v1/siem/config`.
+## 1. Project Overview
 
-> **Status: standalone and not yet integrated.** Nothing in this package authenticates users, nothing emits events automatically, and the routes are not yet mounted in the main proxy. See [Limitations and pending work](#limitations-and-pending-work).
+| Package | Purpose |
+|---|---|
+| `rbac_siem/rbac/` | Roles, permissions, and the authorization engine with FastAPI dependencies |
+| `rbac_siem/siem/` | Validated security events, a JSON logger, and append-only SQLite storage |
+| `rbac_siem/api/` | Read-only HTTP routers for SIEM logs and the role/permission policy |
+| `proxy/` (Role 2) | The gateway that wires Role 3 into the application (`auth.py`, `main.py`, `siem_bridge.py`) |
 
-This README was written from the module's source code and test suite only. The main proxy, the frontend, the project-level README and the project `requirements` file were **not** available when it was written, so integration notes below describe what this module expects, not what the proxy or frontend currently do.
+## 2. Role 3 Responsibilities
 
----
+- Decide who may do what (authorization), as one central policy.
+- Define the security event record and keep it free of control characters and common secret formats.
+- Store events durably and serve them back through permission-protected, read-only endpoints.
 
-## Table of contents
+`rbac_siem` performs **authorization only**. Identifying the caller is done by `proxy/auth.py`.
 
-- [Architecture](#architecture)
-- [Folder structure](#folder-structure)
-- [Roles and permissions](#roles-and-permissions)
-- [Authentication and authorization](#authentication-and-authorization)
-- [SIEM event schema](#siem-event-schema)
-- [Logging](#logging)
-- [Storage](#storage)
-- [API reference](#api-reference)
-- [Running the tests](#running-the-tests)
-- [Integration notes](#integration-notes)
-- [Limitations and pending work](#limitations-and-pending-work)
+## 3. RBAC Architecture
 
----
+Imports flow one way: `roles` <- `permissions` <- `access_control`. Importing `rbac_siem.rbac` does not need FastAPI.
 
-## Architecture
+- `Role.parse()` and `Permission.parse()` accept only exact members or exact strings. There is no trimming, case folding or wildcard.
+- Routes ask for a **permission**. Application code never branches on a role.
+- Failures deny. A missing identity, an unknown permission or an unmapped role is refused.
+- Denial logs and HTTP bodies are generic (`Authentication required`, `Access denied`).
 
-```
-                       trusted identity (built by YOUR auth layer)
-                                      │
-                                      ▼
- HTTP request ──►  get_current_user (dependency override)  ──►  AuthenticatedUser(user_id, role)
-                                      │
-                                      ▼
-                      require_permission(Permission.X)        rbac/access_control.py
-                         │ 401 / 403 (generic bodies)
-                         ▼
-        ┌───────────────────────────────┐
-        │ api/logs.py   GET /v1/siem/logs   (VIEW_LOGS)    │
-        │ api/config.py GET /v1/siem/config (MANAGE_USERS) │
-        └───────────────┬───────────────┘
-                        ▼
-           siem/log_storage.py  (SQLite, append-only)
-                        ▲
-                        │  store_event(...)   ← called by the producer (pending wiring)
-   siem/event_schema.py  SecurityEvent ──► siem/logger.py (stderr JSON lines / extra handlers)
-```
+## 4. Available Roles
 
-Design points that are visible in the code:
+`ADMIN`, `ANALYST`, `VIEWER` (`rbac/roles.py`).
 
-- **Authorization only.** The RBAC package never reads headers, cookies, query strings or bodies to work out who someone is. It consumes an `AuthenticatedUser` that the application's own authentication layer builds.
-- **Fail closed.** Missing/malformed identity → 401. Unknown permission, unmapped role, or any validation failure → denial. With no identity wired up, every protected route returns 401.
-- **Single policy table.** Role → permission mapping lives only in `rbac/permissions.py`. Application code should ask for a permission, not branch on a role.
-- **Dependency direction.** `roles` ← `permissions` ← `access_control`. Importing `rbac_siem.rbac` does not require FastAPI (FastAPI is imported lazily inside `require_permission` and `register_exception_handlers`).
-- **SIEM core is standard-library only** (`event_schema`, `logger`, `log_storage`). Only `api/` needs FastAPI and Pydantic.
+## 5. Permission System
 
-## Folder structure
+Each role lists its permissions explicitly. There is no inheritance. The table is read-only at runtime (`rbac/permissions.py`).
 
-As shipped (`__pycache__` omitted):
+| Permission | ADMIN | ANALYST | VIEWER |
+|---|:-:|:-:|:-:|
+| `VIEW_DASHBOARD` | yes | yes | yes |
+| `VIEW_LOGS` | yes | yes | yes |
+| `VIEW_RBAC_STATUS` | yes | yes | yes |
+| `VIEW_SYSTEM_CONFIG` | yes | yes | |
+| `CHANGE_SENSITIVITY` | yes | | |
+| `MODIFY_FIREWALL_CONFIG` | yes | | |
+| `MANAGE_USERS` | yes | | |
 
-```
-rbac_siem/
-├── .gitkeep
-├── README.md                  # this file
-├── api/
-│   ├── .gitkeep
-│   ├── __init__api.py         # see note below
-│   ├── config.py              # GET /v1/siem/config
-│   └── logs.py                # GET /v1/siem/logs
-├── config/
-│   └── .gitkeep               # empty placeholder
-├── rbac/
-│   ├── __init__.py            # public API (re-exports)
-│   ├── access_control.py      # AuthenticatedUser, authorize/enforce, FastAPI dependency
-│   ├── permissions.py         # Permission enum + role→permission policy
-│   └── roles.py               # Role enum, RBACError, InvalidRoleError
-├── siem/
-│   ├── .gitkeep
-│   ├── __init__.py            # public API (re-exports)
-│   ├── event_schema.py        # SecurityEvent, EventType, Severity, EventStatus
-│   ├── log_storage.py         # SIEMStorage (SQLite)
-│   └── logger.py              # SIEMLogger
-└── tests/
-    └── test_rbac.py           # RBAC unit tests + HTTP tests (203 tests)
-```
+`CHANGE_SENSITIVITY` and `MANAGE_USERS` (beyond the config route) are defined but no proxy route in `proxy/main.py` uses `CHANGE_SENSITIVITY`.
 
-Notes on the layout (verified):
+## 6. Access Control and Authentication
 
-- **`api/__init__api.py` is not a package initializer.** Python only treats a file named exactly `__init__.py` that way. As the folder stands, `rbac_siem.api` imports as a namespace package, so `from rbac_siem.api import logs_router` raises `ImportError`. The submodule imports work and are what the code relies on: `from rbac_siem.api.logs import router`, `from rbac_siem.api.config import router`. The lazy-export code inside that file is therefore **inactive** until the file is renamed to `__init__.py` (not done here, to avoid modifying existing files).
-- There is **no `rbac_siem/__init__.py`**; the top-level folder works as a namespace package when its parent directory is on `sys.path`.
-- `config/` is an empty placeholder. No configuration files exist; the only runtime setting is an environment variable (see [Storage](#storage)).
-- There are **no tests for the SIEM modules or the API routes** (see limitations).
+**Authorization** (`rbac/access_control.py`):
 
-## Roles and permissions
+- `AuthenticatedUser(user_id, role)` is a frozen dataclass. The role must be a `Role` member and the user ID is validated.
+- `authorize()` returns a result and `enforce()` raises. A missing or invalid identity gives **401**. A permission that is not granted gives **403**.
+- `require_permission(Permission.X)` builds a FastAPI dependency.
+- `authorize_role_assignment()` requires `MANAGE_USERS` and refuses changing your own role. No route calls it yet.
+- `get_current_user()` is the integration point. By default it always raises, so an app that forgot to wire authentication answers 401.
 
-Roles (`rbac/roles.py`, `Role` enum): `ADMIN`, `ANALYST`, `VIEWER`.
+**Authentication** (`proxy/auth.py`, `resolve_request_user`), wired in `proxy/main.py` with `app.dependency_overrides[get_current_user] = resolve_request_user`:
 
-Permissions (`rbac/permissions.py`, `Permission` enum): `VIEW_DASHBOARD`, `VIEW_LOGS`, `VIEW_RBAC_STATUS`, `CHANGE_SENSITIVITY`, `MODIFY_FIREWALL_CONFIG`, `MANAGE_USERS`, `VIEW_SYSTEM_CONFIG`.
+- Identity comes only from the server-side registry in the `LLM_GUARD_API_KEYS` environment variable: comma-separated `key:ROLE[:user_id]` entries. Keys cannot contain `,` or `:`.
+- The client sends the key as `X-API-Key` or `Authorization: Bearer <key>`. Comparison uses `hmac.compare_digest`.
+- `X-User-ID` and `X-User-Role` are **not read**.
+- With no registry, an invalid entry, a duplicate key, or no key presented, the request is rejected with 401. One bad entry rejects the whole registry and logs only the entry number.
 
-Policy (explicit per role; no wildcards, no inheritance):
+> The `proxy/auth.py` in the inspected project is the revised, fail-closed version. Earlier versions fell back to header-based roles and defaulted to ADMIN. Any older documentation that mentions `X-User-Role` or `LLM_GUARD_ENFORCE_RBAC` (including `proxy/README.md`) is out of date.
 
-| Permission               | ADMIN | ANALYST | VIEWER |
-|--------------------------|:-----:|:-------:|:------:|
-| `VIEW_DASHBOARD`         | ✔ | ✔ | ✔ |
-| `VIEW_LOGS`              | ✔ | ✔ | ✔ |
-| `VIEW_RBAC_STATUS`       | ✔ | ✔ | ✔ |
-| `VIEW_SYSTEM_CONFIG`     | ✔ | ✔ |   |
-| `CHANGE_SENSITIVITY`     | ✔ |   |   |
-| `MODIFY_FIREWALL_CONFIG` | ✔ |   |   |
-| `MANAGE_USERS`           | ✔ |   |   |
+## 7. SIEM Architecture
 
-A permission is only *defined* here. Only two are currently enforced by a route in this package: `VIEW_LOGS` (`/v1/siem/logs`) and `MANAGE_USERS` (`/v1/siem/config`). The others are available for the main application to enforce; no route in this module uses them.
+- `siem/event_schema.py`: immutable, validated `SecurityEvent`. Error messages name the field only, never the value.
+- `siem/logger.py`: `SIEMLogger` writes one single-line, ASCII-only JSON record per event through Python's `logging`.
+- `siem/log_storage.py`: `SIEMStorage`, an append-only SQLite store with no update or delete.
+- `proxy/siem_bridge.py`: `ProxySIEMBridge` builds events for the proxy, stores them and logs them.
+- The SIEM core uses only the standard library.
 
-The policy is stored as a read-only `MappingProxyType` of `frozenset`s. A `Role` that has no entry gets no permissions.
+## 8. Event Logging and Storage
 
-Strict parsing: `Role.parse()` and `Permission.parse()` accept only a member or an exact, plain `str` value. Case variants, surrounding whitespace, `"*"`, lists and `str` subclasses are rejected. `Role.parse` is meant for trusted data (e.g. a role loaded from your user store) – **never** use it to turn a client-sent value into a privilege.
+**Event fields:** `event_id`, `timestamp` (UTC), `event_type`, `severity`, `status`, `action`, `source`, `reason`, `user_id`, `user_role`, `metadata`.
 
-## Authentication and authorization
+- Event types: `PROMPT_BLOCKED`, `JAILBREAK_DETECTED`, `PII_DETECTED`, `UNAUTHORIZED_ACCESS`, `CONFIGURATION_CHANGED`, `OUTPUT_VALIDATION_FAILED`, `REQUEST_ALLOWED`, `AUTHORIZATION_FAILED`.
+- Severities (lowest to highest): `INFO`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. Statuses: `SUCCESS`, `BLOCKED`, `FAILED`.
+- `metadata` is a flat mapping of at most 20 keys and 4096 bytes. Key names such as `password`, `token`, `prompt` and `response` are rejected, as are values that look like well-known secrets.
 
-### What this module does *not* do
-
-It does **not** authenticate anyone. There is no login, token verification, session handling, password handling or user store in this package, and no default or demo identity.
-
-### Trust contract
-
-`AuthenticatedUser(user_id, role)` (frozen dataclass) must be built only by your authentication layer, from data the server verified (a server-side user store, or claims from a token the server verified).
-
-> **Client-supplied role headers are not authentication.** A header such as `X-User-Role`, or a role in a request body, query string or cookie, must never be used to build an `AuthenticatedUser`. This package reads no headers or bodies for identity, and the test suite includes a test that a client-supplied role is ignored. Verified by probe: sending `X-User-Role: ADMIN` to `/v1/siem/logs` with no identity wired returns 401.
-
-`AuthenticatedUser` validation: `user_id` must be a non-empty printable `str` of at most 128 characters with no leading/trailing whitespace; `role` must be a `Role` member (raw strings are rejected). Python cannot stop other code from instantiating the class – keeping that to the auth layer is a code-review rule.
-
-### Wiring identity (required before any route works)
-
-`get_current_user()` is the integration point. Its default implementation always raises `AuthenticationRequiredError`, so an application that has not wired identity answers **401** on every protected route. Provide your own dependency, which returns an `AuthenticatedUser` (or `None` if unauthenticated), by either:
-
-```python
-app.dependency_overrides[get_current_user] = my_auth_dependency
-# or, per route:
-require_permission(Permission.VIEW_LOGS, user_dependency=my_auth_dependency)
-```
-
-Also call `register_exception_handlers(app)`. Without it, a route that raises `AuthenticationRequiredError` surfaces as a 500 instead of 401.
-
-### Decision flow
-
-1. `authorize(user, permission)` returns an `AuthorizationResult(allowed, reason, permission)`; `bool(result)` equals `allowed`. It never raises on denial.
-2. `enforce(user, permission)` returns the user or raises `AuthenticationRequiredError` (missing/invalid identity → 401) or `AuthorizationDeniedError` (anything else → 403).
-3. `require_permission(permission, *, user_dependency=None)` builds the FastAPI dependency. The permission is validated when the route is defined, so a typo fails at startup (`InvalidPermissionError`). Response bodies are generic:
-   - 401 → `{"detail": "Authentication required"}`
-   - 403 → `{"detail": "Access denied"}`
-4. Denials are logged server-side through the stdlib logger of `rbac_siem.rbac.access_control` as `rbac_denied reason=… user=… role=… permission=…`. Reasons (`AuthorizationReason`): `granted`, `missing_identity`, `invalid_identity`, `unknown_permission`, `permission_not_granted`, `invalid_role`, `invalid_target`, `self_role_change`.
-
-### Role assignment (anti self-promotion)
-
-`authorize_role_assignment(actor, target_user_id, new_role)` / `enforce_role_assignment(...)` **authorize** a role change; they do not perform it. Rules: the actor needs `MANAGE_USERS`, `target_user_id` must be a valid id, `new_role` must be an exact valid role, and the actor can never change their own role (including ADMIN). `enforce_role_assignment` returns the validated `Role` to use for the write. There is **no HTTP route** for role assignment in this package, and no user store to write to (pending).
-
-### Other exports
-
-`has_permission`, `get_role_permissions`, `role_has_permission`, plus exceptions `RBACError`, `InvalidRoleError`, `InvalidPermissionError`, `InvalidIdentityError`, `AuthenticationRequiredError`, `AuthorizationDeniedError`. `InvalidRoleError`/`InvalidIdentityError` are intentionally *not* mapped to HTTP responses; they indicate corrupt server data or a coding error and surface as a logged 500 (which still denies access).
-
-## SIEM event schema
-
-`SecurityEvent` (`siem/event_schema.py`) is an immutable (`frozen`, `slots`, keyword-only) dataclass. Every instance is fully validated at construction. Validation errors raise `SecurityEventValidationError` naming only the field, never the rejected value.
-
-| Field        | Type | Required | Rules |
-|--------------|------|:--------:|-------|
-| `event_type` | `EventType` | yes | enum member or its exact string |
-| `severity`   | `Severity`  | yes | enum member or its exact string |
-| `action`     | `str` | yes | `[A-Z][A-Z0-9_]{0,63}` (e.g. `BLOCK`) |
-| `status`     | `EventStatus` | yes | enum member or its exact string |
-| `source`     | `str` | yes | `[a-z][a-z0-9_.\-]{0,63}` (e.g. `ml_rules`) |
-| `reason`     | `str` | yes | non-blank, max 256 chars, no control/format characters, no recognised secret patterns |
-| `user_id`    | `str \| None` | no | `[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,127}` |
-| `user_role`  | `str \| None` | no | `[A-Za-z][A-Za-z0-9_\-]{0,31}`; format check only – it **cannot verify** a role is genuine, so pass it from the authenticated context only |
-| `metadata`   | flat mapping | no | see below; stored as a read-only mapping |
-| `event_id`   | `str` | no | canonical lower-case UUID; auto-generated UUID4 |
-| `timestamp`  | aware `datetime` | no | naive values rejected; normalised to UTC; defaults to now (UTC) |
-
-Enums:
-
-- `EventType`: `PROMPT_BLOCKED`, `JAILBREAK_DETECTED`, `PII_DETECTED`, `UNAUTHORIZED_ACCESS`, `CONFIGURATION_CHANGED`, `OUTPUT_VALIDATION_FAILED`, `REQUEST_ALLOWED`, `AUTHORIZATION_FAILED`
-- `Severity` (lowest → highest): `INFO`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
-- `EventStatus`: `SUCCESS`, `BLOCKED`, `FAILED`
-
-Metadata rules: at most 20 keys; keys match `[A-Za-z][A-Za-z0-9_]{0,63}`; values are `None`, `bool`, `int` (|n| ≤ 2^53), finite `float`, `str` (≤ 256 chars, no control characters, no secret patterns), or a flat list/tuple of those (≤ 20 items); no nesting; serialised size ≤ 4096 bytes. Keys containing words such as `password`, `secret`, `token`, `apikey`, `credential`, `cookie`, `authorization`, `bearer`, `prompt`, `response`, `completion`, or the substrings `api_key`, `private_key`, `access_key`, are rejected.
-
-`to_dict()` returns a JSON-safe dict with the keys `event_id, timestamp, event_type, severity, user_id, user_role, action, status, source, reason, metadata` (timestamp is ISO-8601 with microseconds). `to_json()` returns a compact single-line, ASCII-only JSON string (JSONL-safe).
-
-> **The secret checks are best-effort only.** They do not redact anything. DLP/sanitisation must happen *before* an event is created. Pass short, pre-sanitised descriptors (rule names, counts, lengths, hashes) – never raw prompts, responses, credentials or tokens.
-
-## Logging
-
-`SIEMLogger` (`siem/logger.py`) emits validated events through the standard `logging` module, one single-line, printable-ASCII JSON record per event.
-
-```python
-from rbac_siem.siem import EventStatus, EventType, SIEMLogger, SecurityEvent, Severity
-
-siem = SIEMLogger(name="llm_guard.siem", level="INFO")
-siem.log_event(SecurityEvent(
-    event_type=EventType.PROMPT_BLOCKED, severity=Severity.HIGH,
-    action="BLOCK", status=EventStatus.BLOCKED, source="ml_rules",
-    reason="jailbreak rule matched", metadata={"rule": "R-12"},
-))
-```
-
-- Constructor: `SIEMLogger(name="llm_guard.siem", level=logging.INFO, *, handlers=None, add_default_handler=True, propagate=False, revalidate=True)`. Instances with the same `name` share one stdlib logger (level and handlers).
-- Default handler writes to `sys.stderr` as `<UTC time>Z <LEVEL> <logger name> <json>`. No file or database I/O happens in this class.
-- `log_event(event)` maps severity to level: `INFO`/`LOW` → INFO, `MEDIUM` → WARNING, `HIGH` → ERROR, `CRITICAL` → CRITICAL. `info/warning/error/critical(event)` override the level.
-- Each record carries the event dict in `record.siem_payload` (plus `siem_event_id`, `siem_event_type`, `siem_severity`, `siem_status`) so extra handlers can use it.
-- Events are re-validated before logging by default (`revalidate=True`). Failures raise `SIEMLoggingError` (never swallowed; message contains no event content). A broken handler is reported to the caller after all handlers have run.
-- Public properties/methods: `name`, `level`, `set_level()`.
-- `DEFAULT_LOGGER_NAME`, `SEVERITY_LEVELS`, `level_for_severity` are importable from `rbac_siem.siem.logger` (not re-exported from the package).
-
-## Storage
-
-`SIEMStorage` (`siem/log_storage.py`) is a thread-safe, **append-only** SQLite store (standard-library `sqlite3`). There is no update or delete API.
+**Storage API (`SIEMStorage`):** `initialize()`, `close()`, `store_event()`, `get_event()`, `query_events()`, `count_events()`. It also works as a context manager.
 
 ```python
 from rbac_siem.siem import SIEMStorage
 
-with SIEMStorage(db_path="data/siem_events.db") as storage:   # initialize() on enter, close() on exit
-    storage.store_event(event)                 # -> True; DuplicateEventError on repeated event_id
-    storage.get_event(event.event_id)          # -> SecurityEvent | None
-    storage.query_events(min_severity="MEDIUM", limit=50)
-    storage.count_events(event_type="PROMPT_BLOCKED")
+with SIEMStorage("data/siem_events.db") as storage:
+    total = storage.count_events()
+    events = storage.query_events(limit=50, offset=0, newest_first=True)
 ```
 
-- Constructor: `SIEMStorage(db_path="siem_events.db", *, busy_timeout=5.0, create_dirs=True)`. It performs no I/O; call `initialize()` or use `with`. `":memory:"` is supported.
-- `store_event(event, *, ignore_duplicates=False) -> bool`: re-validates the event, writes it in a `BEGIN IMMEDIATE` transaction. An existing `event_id` raises `DuplicateEventError`, unless the stored record is identical and `ignore_duplicates=True` (returns `False`).
-- `query_events(*, event_type, severity, min_severity, start_time, end_time, user_id, source, limit=100, offset=0, newest_first=True)`: filters combine with AND; `event_type`/`severity` accept one value or several; `start_time`/`end_time` are inclusive and must be timezone-aware; `limit` is 1–1000.
-- `count_events(...)`: same filters, returns an `int`.
-- Schema: table `siem_events(event_id PRIMARY KEY, timestamp_us, timestamp, event_type, severity, source, user_id, payload)`, where `payload` is the event's full JSON. Indexes on `timestamp_us`, `(event_type, timestamp_us)` and `(severity, timestamp_us)`. `PRAGMA user_version` is 1; a database with a newer version is refused.
-- File handling: WAL journal mode, `synchronous = FULL`; new database files are created with mode `0o600` and new parent directories with `0o700` (POSIX).
-- Rows are re-validated on read (`StorageIntegrityError` for corrupt or inconsistent rows). Error messages never contain the path, SQL, or event content.
-- Errors: `SIEMStorageError` (base), `StorageValidationError`, `StorageNotInitializedError`, `DuplicateEventError`, `StorageDatabaseError`, `StorageIntegrityError`.
-- **Nothing is redacted or encrypted.** Whatever the validated event contains is stored in plain text. `user_role` and `metadata` are stored but never returned by the API.
+- Queries filter by `event_type`, `severity`, `min_severity`, time range, `user_id` and `source`. `limit` is at most 1000.
+- Every SQL value is a bound parameter. Rows are re-validated when read, and corrupt rows raise `StorageIntegrityError`.
+- On POSIX the database file is created with mode 0600.
+- The database location is set by `LLM_GUARD_SIEM_DB`. `ProxySIEMBridge` falls back to a file in the system temp directory when it is unset. `rbac_siem/api/logs.py` has no fallback and answers 503.
+- **No redaction happens here.** DLP must clean content before an event is built.
 
-Runtime setting used by the API:
+## 9. API Endpoints
 
-| Variable | Purpose |
-|----------|---------|
-| `LLM_GUARD_SIEM_DB` | Path to the SQLite database that `GET /v1/siem/logs` reads. If unset/blank or invalid, the endpoint returns **503**. There is deliberately no fallback path. |
+All Role 3 endpoints are read-only (`GET`). Every endpoint below requires a valid API key.
 
-## API reference
+**Routers in `rbac_siem/api/`:**
 
-Both routes are **read-only** (`GET` only), use the `/v1/siem` prefix, and are tagged `siem`. Each is guarded by a route-level `require_permission(...)` dependency that runs before storage is touched. They return generic error bodies of the form `{"detail": "<message>"}`.
+| Method and path | Permission | Registered in `proxy/main.py`? |
+|---|---|---|
+| `GET /v1/siem/config` | `MANAGE_USERS` | Yes |
+| `GET /v1/siem/logs` | `VIEW_LOGS` | **No** |
 
-To use them, include the routers (`from rbac_siem.api.logs import router`, `from rbac_siem.api.config import router`), wire `get_current_user`, and call `register_exception_handlers(app)`.
+`GET /v1/siem/logs` supports `event_type`, `severity`, `start_time` and `end_time` (ISO-8601 with timezone), `limit` (1-200, default 50) and `offset`. It returns `total`, `limit`, `offset` and `logs`, newest first. Each entry holds only `event_id`, `timestamp`, `event_type`, `severity`, `status`, `action` and `source`. It never returns `reason`, `user_id`, `user_role` or `metadata`. Invalid parameters give 422 and storage problems give a generic 503 or 500.
 
-### `GET /v1/siem/logs`
+**Role 3 routes defined directly in `proxy/main.py`:**
 
-Permission: **`VIEW_LOGS`** (ADMIN, ANALYST, VIEWER). Returns events newest first.
+| Method and path | Permission |
+|---|---|
+| `GET /v1/rbac/me` | `VIEW_RBAC_STATUS` |
+| `GET /v1/stats` | `VIEW_DASHBOARD` |
+| `GET /v1/logs`, `/v1/logs/blocked`, `/v1/logs/summary`, `/v1/logs/export` | `VIEW_LOGS` |
+| `POST /v1/batch` | `VIEW_DASHBOARD` |
+| `GET /v1/policy` | `VIEW_SYSTEM_CONFIG` |
+| `PUT /v1/policy`, `POST /v1/policy/reset` | `MODIFY_FIREWALL_CONFIG` |
 
-Query parameters (all optional):
+The `/v1/logs*` routes return **full events**, including `reason`, `user_id`, `user_role` and `metadata`, to any role that holds `VIEW_LOGS` (all three roles).
 
-| Name | Type | Default | Constraints |
-|------|------|---------|-------------|
-| `event_type` | `EventType` | – | one of the enum values above |
-| `severity`   | `Severity`  | – | exact match (one value) |
-| `start_time` | ISO-8601 datetime | – | inclusive; **must include a timezone** (naive → 422) |
-| `end_time`   | ISO-8601 datetime | – | inclusive; **must include a timezone** |
-| `limit`      | int | `50` | 1–200 |
-| `offset`     | int | `0`  | 0–2^53 |
+**Routes with no authentication:** `GET /health` (shows the active policy), `POST /redteam/check`, `POST /v1/chat`.
 
-Response `200` (`LogPage`):
+## 10. Project Directory Structure
 
-```json
-{
-  "total": 1,
-  "limit": 50,
-  "offset": 0,
-  "logs": [
-    {
-      "event_id": "ae8afe7e-a82b-4670-b3c7-a7ba176c115c",
-      "timestamp": "2026-12-10T17:52:30.410572Z",
-      "event_type": "PROMPT_BLOCKED",
-      "severity": "HIGH",
-      "status": "BLOCKED",
-      "action": "BLOCK",
-      "source": "ml_rules"
-    }
-  ]
-}
+```
+rbac_siem/
+  api/        config.py, logs.py, __init__api.py (not an active package initializer)
+  rbac/       roles.py, permissions.py, access_control.py, __init__.py
+  siem/       event_schema.py, logger.py, log_storage.py, __init__.py
+  tests/      test_rbac.py, test_siem.py, test_api.py
+  config/     empty placeholder
+  README.md   older Role 3 notes (partly out of date)
+proxy/        main.py, auth.py, siem_bridge.py, middleware.py, tests (test_*.py)
 ```
 
-`total` counts all events matching the filters (not just the page). `total` and `logs` are read in separate queries, so they can differ slightly if events are written in between. Only the seven fields above are returned (an explicit allow-list): `user_id`, `user_role`, `reason` and `metadata` are never included.
+`api/__init__api.py` is not named `__init__.py`, so its lazy exports do nothing. Import the routers from the submodules.
 
-| Status | Body `detail` | When |
-|--------|---------------|------|
-| 401 | `Authentication required` | no/invalid identity (including when `get_current_user` is not wired) |
-| 403 | `Access denied` | identity lacks `VIEW_LOGS` (not reachable with the current three roles, which all hold it) |
-| 422 | `start_time must not be after end_time` / `Invalid start_time` / `Invalid end_time` / `Invalid query` / FastAPI validation errors | bad parameters or time range |
-| 503 | `Log storage is unavailable` | `LLM_GUARD_SIEM_DB` unset/invalid, or database error |
-| 500 | `Unable to retrieve logs` | other storage failure |
+## 11. Installation and Dependencies
 
-### `GET /v1/siem/config`
-
-Permission: **`MANAGE_USERS`** (ADMIN only). Takes no parameters. Returns the role-to-permission policy as defined in code; it cannot change it.
-
-Response `200` (`RBACConfig`). Roles appear in declaration order, permissions sorted by name:
-
-```json
-{
-  "roles": [
-    {"role": "ADMIN",   "permissions": ["CHANGE_SENSITIVITY", "MANAGE_USERS", "MODIFY_FIREWALL_CONFIG", "VIEW_DASHBOARD", "VIEW_LOGS", "VIEW_RBAC_STATUS", "VIEW_SYSTEM_CONFIG"]},
-    {"role": "ANALYST", "permissions": ["VIEW_DASHBOARD", "VIEW_LOGS", "VIEW_RBAC_STATUS", "VIEW_SYSTEM_CONFIG"]},
-    {"role": "VIEWER",  "permissions": ["VIEW_DASHBOARD", "VIEW_LOGS", "VIEW_RBAC_STATUS"]}
-  ]
-}
-```
-
-Errors: `401 Authentication required`; `403 Access denied` (ANALYST and VIEWER).
-
-No other endpoints exist in this module. In particular there are no routes for writing events, changing roles, logging in, or reading `VIEW_RBAC_STATUS`/dashboard data.
-
-## Running the tests
-
-Requirements: Python 3.11+ (the code uses `typing.Self` and `logging.getLevelNamesMapping`; it was verified on 3.13), `pytest`. The HTTP tests also need `fastapi` and `httpx`; they are skipped if either is missing. `pydantic` v2 is needed for the API modules (`AwareDatetime`).
+`requirements.txt`: `fastapi>=0.115.0`, `uvicorn[standard]>=0.30.0`, `httpx>=0.27.0`, `pydantic>=2.7.0`, `scikit-learn>=1.5.0`, `joblib>=1.4.0`, `pytest>=8.0.0`. The code uses modern typing syntax; testing here used Python 3.13.
 
 ```bash
-pip install pytest fastapi httpx
-# from the directory that CONTAINS rbac_siem/
-python -m pytest rbac_siem/tests -v
+pip install -r requirements.txt
 ```
 
-Verified result on the shipped sources: **203 passed**. The tests cover roles, the permission table, identity validation, `authorize`/`enforce`, role assignment, and a small FastAPI app that covers 401/403/422, ignoring client-supplied roles, unwired-app fail-closed behaviour, and generic error bodies.
+## 12. How to Run
 
-Notes:
+Set the server-side key list first. Without it every protected route returns 401. Choose long, random keys and keep them out of source control.
 
-- The docstring at the top of `tests/test_rbac.py` says to run `python -m pytest rbac_siem/rbac/tests -v`. That path does not exist in this folder layout; use `rbac_siem/tests` as above.
-- The test suite's HTTP app builds its own throwaway routes. It does **not** exercise `api/logs.py`, `api/config.py`, or any `siem/` module. Those were only checked by an ad-hoc manual probe during documentation, not by committed tests.
-- No `requirements` file, `pytest.ini`, `conftest.py` or CI configuration is present in this folder.
+```bash
+export LLM_GUARD_API_KEYS="<key>:ADMIN:<admin-id>,<key>:VIEWER:<viewer-id>"
+export LLM_GUARD_SIEM_DB="/path/to/siem_events.db"
+uvicorn proxy.main:app --port 8000
+```
 
-## Integration notes
+```bash
+curl -H "X-API-Key: <key>" http://localhost:8000/v1/rbac/me
+```
 
-### Main proxy (FastAPI reverse proxy) – pending
+Run from the repository root. Serve over HTTPS in any shared environment.
 
-Nothing in this folder imports or is imported by the proxy. What the proxy needs to do (derived from the code's contracts):
+## 13. How to Run Tests
 
-1. Implement authentication (outside this module) and provide a dependency that returns an `AuthenticatedUser` built from server-verified data. Override `get_current_user` with it.
-2. Call `register_exception_handlers(app)` and `app.include_router(...)` for the logs and config routers.
-3. Set `LLM_GUARD_SIEM_DB` to the database path.
-4. Protect its own routes with `Depends(require_permission(Permission.…))` rather than checking roles directly.
-5. Produce events: build `SecurityEvent`s (after DLP/sanitisation), then call `SIEMStorage.store_event` and, if wanted, `SIEMLogger.log_event`. These two calls are independent – see limitations.
+```bash
+python -m pytest rbac_siem/tests      # RBAC, SIEM and API tests
+python -m pytest proxy                 # proxy tests
+python -m pytest                       # everything
+```
 
-The event schema's docstring describes `SecurityEvent` as the shared record for the reverse proxy, RBAC/SIEM, DLP pipeline and ML rules modules. That is the intended design; no producer exists in this folder.
+Results from one run against the inspected files (Python 3.13):
 
-### Frontend – pending
+| Suite | Result |
+|---|---|
+| `rbac_siem/tests` | 352 passed |
+| `dlp` | 11 passed |
+| Whole project, original `auth.py` | 446 passed, 1 failed, 1 error |
+| Whole project, revised `auth.py` | 423 passed, 24 failed, 1 error |
 
-The routes are plain JSON over HTTP, so a Logs page can call `GET /v1/siem/logs` with the query parameters above and page using `limit`/`offset` against `total`. Points the frontend must respect:
+- The failure and error that remain with the original `auth.py` come from files missing from the supplied copy: `red_team/attacks.json` and the `demo_walkthrough` module.
+- The 24 extra failures with the revised `auth.py` are in `proxy/test_*.py` files (for example `test_rbac_batch.py`, `test_siem_logs.py`, `test_export_logs.py`). They authenticate with `X-User-ID` and `X-User-Role` headers, which are no longer accepted. **The tests need updating to send API keys.** I did not change them.
 
-- Use the server's session/credential mechanism for requests. Do **not** send a role from the browser expecting it to be honoured – the backend ignores client-supplied roles by design.
-- Treat 401 as "not signed in" and 403 as "not permitted" and show generic messages; 503 means storage is not configured or unavailable.
-- Role-based hiding of UI elements is a convenience only; enforcement is on the server. `GET /v1/siem/config` (ADMIN only) can supply the permission table.
-- The frontend source was not inspected for this README; whether the existing Logs page already calls these endpoints is **unverified**.
+## 14. Security Considerations
 
-## Limitations and pending work
+- Authentication cannot be bypassed with client headers, and a missing credential never yields a role.
+- Key comparison is constant time. Keys are not logged.
+- Errors and log lines avoid echoing client-controlled values. Event text is checked for control characters to prevent log injection. CSV exports neutralize spreadsheet formulas.
+- Authorization is checked before storage is touched in `rbac_siem/api/logs.py`.
+- `SecurityEvent` secret checks are best-effort. They do not replace DLP.
 
-**Not implemented (pending):**
+## 15. Current Limitations and Future Improvements
 
-- **Authentication.** No identity provider, login, token/session verification or user store. Until `get_current_user` is overridden, both endpoints return 401.
-- **Role assignment route and persistence.** Only the authorization check exists; "keep at least one ADMIN" style rules must live in the persistence layer that does not exist yet.
-- **Main proxy integration.** Routers are not mounted; no code calls the SIEM modules.
-- **Automatic event production.** No code in this module creates `SecurityEvent`s. RBAC denials go only to the stdlib `rbac_denied` log line, **not** to the SIEM, even though `EventType` contains `UNAUTHORIZED_ACCESS` and `AUTHORIZATION_FAILED`.
-- **Logger → storage bridge.** `SIEMLogger` and `SIEMStorage` are independent. `logger.py` mentions attaching a handler from `log_storage.py`, but `log_storage.py` provides no logging handler; callers must call both, or write their own handler using `record.siem_payload`.
-- **Routes for the other permissions** (`VIEW_DASHBOARD`, `VIEW_RBAC_STATUS`, `VIEW_SYSTEM_CONFIG`, `CHANGE_SENSITIVITY`, `MODIFY_FIREWALL_CONFIG`) – defined, not enforced by anything in this folder.
-- **Tests for `siem/` and `api/`.** None are committed.
-- **Frontend wiring** and any real configuration under `config/`.
+**Limitations**
 
-**Known issues in the shipped files:**
+- Authentication is a static API key list in an environment variable: no expiry, hashing, per-user login, rotation without restart, or failed-attempt auditing. No JWT, OIDC or session provider is implemented.
+- `rbac_siem/api/logs.py` is implemented and tested (61 API tests pass) but **not registered** in `proxy/main.py`, so `/v1/siem/logs` is not served.
+- The older `/v1/logs*` routes expose more event fields than the new router does.
+- `POST /v1/chat`, `/health` and `/redteam/check` require no authentication. In the inspected `main.py`, `/v1/chat` writes client-supplied `X-User-ID` and `X-User-Role` into the audit log. A revised `main.py` that stops this was prepared separately and is not confirmed to be applied.
+- CORS allows every origin with credentials.
+- `VIEWER` can call `/v1/batch`, which evaluates arbitrary prompts against the firewall.
+- No route yet uses `authorize_role_assignment` or user management.
+- The request rate limiter can be keyed on a client-chosen `X-Client-ID` unless `LLM_GUARD_STRICT_IP_RATE_LIMIT=true`.
+- Existing proxy tests need updating (see section 13). Role 3 tests were not run against the full application with every dependency.
 
-- `api/__init__api.py` should presumably be named `__init__.py`; as is, its lazy exports (`logs_router`, `config_router`, `LogEntry`, …) are not importable from `rbac_siem.api`.
-- `tests/test_rbac.py` has a stale run-command in its docstring (see above).
-- No dependency manifest is included in this folder, so required packages are listed here from imports only.
+**Future work**
 
-**Behavioural limits to be aware of:**
+- Register the logs router and retire or tighten the older `/v1/logs*` routes.
+- Replace static keys with a real identity provider and hashed key storage.
+- Require authentication on `/v1/chat`, and log the verified identity.
+- Update the proxy tests and `proxy/README.md`, and rename `__init__api.py`.
 
-- `GET /v1/siem/logs` filters only by `event_type`, `severity` and time range. Storage also supports `min_severity`, `user_id`, `source` and multi-value filters, but the API does not expose them.
-- API page size is capped at 200 (storage allows 1000); the API default is 50 (storage default is 100).
-- Storage is append-only, unencrypted and unredacted; there is no retention, rotation or deletion mechanism.
-- The schema's secret detection is a best-effort filter, not a DLP system.
-- A single `SIEMStorage` instance holds one shared connection guarded by a lock. The logs route creates a new storage object per request.
+## Files inspected for this document
+
+`rbac_siem/rbac/` (`roles.py`, `permissions.py`, `access_control.py`, `__init__.py`), `rbac_siem/siem/` (`event_schema.py`, `logger.py`, `log_storage.py`, `__init__.py`), `rbac_siem/api/` (`logs.py`, `config.py`, `__init__api.py`), `rbac_siem/tests/test_api.py`, `proxy/auth.py`, `proxy/main.py`, `proxy/siem_bridge.py`, `proxy/middleware.py`, `proxy/test_api_key_auth.py`, `proxy/README.md`, `rbac_siem/README.md` (partly), `requirements.txt`. `test_rbac.py` and `test_siem.py` were run but not read in full.
