@@ -27,6 +27,11 @@ IFSC_PATTERN = re.compile(
     re.IGNORECASE
 )
 
+PASSPORT_PATTERN = re.compile(
+    r"(?<![A-Z0-9])[A-Z]\d{7}(?![A-Z0-9])",
+    re.IGNORECASE
+)
+
 AADHAAR_PATTERN = re.compile(
     r"(?<!\d)(?:\d{4}[ -]?){2}\d{4}(?!\d)"
 )
@@ -134,6 +139,7 @@ def detect_sensitive_data(text: str) -> list[dict]:
     add_matches(SSN_PATTERN, "SSN")
     add_matches(PAN_PATTERN, "PAN")
     add_matches(IFSC_PATTERN, "IFSC")
+    add_matches(PASSPORT_PATTERN, "PASSPORT")
 
     # Aadhaar: format and checksum validation
     for match in AADHAAR_PATTERN.finditer(text):
@@ -170,8 +176,9 @@ def detect_sensitive_data(text: str) -> list[dict]:
     "SSN": 3,
     "PAN": 4,
     "IFSC": 5,
-    "EMAIL": 6,
-    "PHONE": 7,
+    "PASSPORT": 6,
+    "EMAIL": 7,
+    "PHONE": 8,
 }
 
     findings.sort(
