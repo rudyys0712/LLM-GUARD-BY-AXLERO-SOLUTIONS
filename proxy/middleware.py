@@ -42,9 +42,15 @@ def _sanitize_request_id(raw_id: str | None) -> str:
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter per client key."""
 
-    def __init__(self, max_requests: int = 60, window_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        max_requests: int = 60,
+        window_seconds: int = 60,
+        max_buckets: int = 10_000,
+    ) -> None:
         self.max_requests = max(1, int(max_requests))
         self.window_seconds = max(1, int(window_seconds))
+        self.max_buckets = max(100, int(max_buckets))
         self._buckets: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
@@ -58,13 +64,30 @@ class SlidingWindowRateLimiter:
         with self._lock:
             self._buckets.clear()
 
+    def _evict_stale_buckets(self, cutoff: float) -> None:
+        stale_keys = [
+            key
+            for key, bucket in self._buckets.items()
+            if not bucket or bucket[-1] <= cutoff
+        ]
+        for key in stale_keys:
+            self._buckets.pop(key, None)
+        if len(self._buckets) >= self.max_buckets:
+            overflow = len(self._buckets) - self.max_buckets + 1
+            for key in list(self._buckets.keys())[:overflow]:
+                self._buckets.pop(key, None)
+
     def check(self, client_key: str) -> tuple[bool, int]:
         """Return (allowed, remaining_requests) for the given client key."""
         now = time.monotonic()
         cutoff = now - self.window_seconds
+        safe_key = (client_key or "unknown")[:128]
 
         with self._lock:
-            bucket = self._buckets.setdefault(client_key, deque())
+            if len(self._buckets) >= self.max_buckets and safe_key not in self._buckets:
+                self._evict_stale_buckets(cutoff)
+
+            bucket = self._buckets.setdefault(safe_key, deque())
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
 
@@ -126,19 +149,22 @@ class ProxySecurityMiddleware(BaseHTTPMiddleware):
         start = time.perf_counter()
         request_id = _sanitize_request_id(request.headers.get("X-Request-ID"))
 
-        # 1. Validate Content-Length (defends against HTTP Request Smuggling & oversized DoS)
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
+        # 1. Validate Content-Length (reject duplicate/malformed headers for HTTP Request Smuggling defense)
+        cl_headers = request.headers.getlist("content-length")
+        if len(cl_headers) > 1:
+            return self._bad_content_length_response(request_id, start)
+        if cl_headers:
             try:
-                parsed_length = int(content_length.strip())
+                parsed_length = int(cl_headers[0].strip())
             except ValueError:
                 return self._bad_content_length_response(request_id, start)
             if parsed_length < 0:
                 return self._bad_content_length_response(request_id, start)
             if parsed_length > self.max_body_bytes:
                 return self._payload_too_large_response(request_id, start)
-        elif request.method in BODY_METHODS:
-            # 2. Defend against Transfer-Encoding: chunked bypass (missing Content-Length)
+
+        # 2. Always verify actual body size on body-bearing methods (stops chunked & spoofed small-CL bypass)
+        if request.method in BODY_METHODS:
             body = await request.body()
             if len(body) > self.max_body_bytes:
                 return self._payload_too_large_response(request_id, start)
