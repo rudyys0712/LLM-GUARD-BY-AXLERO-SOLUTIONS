@@ -70,6 +70,7 @@ _FORBIDDEN_KEY_SEGMENTS: Final[frozenset[str]] = frozenset(
         "password", "passwd", "pwd", "secret", "token", "apikey",
         "credential", "credentials", "cookie", "authorization", "bearer",
         "prompt", "response", "completion",
+        "passwords", "secrets", "cookies",
     }
 )
 _FORBIDDEN_KEY_SUBSTRINGS: Final[tuple[str, ...]] = ("api_key", "private_key", "access_key")
@@ -86,6 +87,11 @@ _SECRET_VALUE_RES: Final = tuple(
         r"\bgh[pousr]_[A-Za-z0-9]{20,}",
         r"\bxox[abprs]-[A-Za-z0-9\-]{10,}",
     )
+)
+
+# Word boundaries inside camelCase keys ("accessToken", "APIToken").
+_CAMEL_BOUNDARY_RE: Final = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", re.ASCII
 )
 
 _E = TypeVar("_E", bound=Enum)
@@ -172,8 +178,12 @@ def _safe_text(value: Any, name: str, max_len: int, *, allow_empty: bool = False
 
 
 def _pattern_text(value: Any, name: str, pattern: re.Pattern[str]) -> str:
-    """Validate an identifier-style string against a full-match pattern."""
-    if type(value) is not str or not pattern.fullmatch(value):
+    """Validate an identifier-style string: full-match pattern, not a secret."""
+    if (
+        type(value) is not str
+        or not pattern.fullmatch(value)
+        or _looks_like_secret(value)
+    ):
         raise SecurityEventValidationError(name)
     return value
 
@@ -196,7 +206,11 @@ def _validate_timestamp(value: Any) -> datetime:
         raise SecurityEventValidationError("timestamp")
     if value.tzinfo is None or value.utcoffset() is None:
         raise SecurityEventValidationError("timestamp")
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        # e.g. datetime.max with a negative offset has no UTC representation.
+        raise SecurityEventValidationError("timestamp") from None
 
 
 def _validate_event_id(value: Any) -> str:
@@ -237,10 +251,13 @@ def _validate_scalar(value: Any) -> Any:
 
 
 def _key_is_forbidden(key: str) -> bool:
-    lowered = key.lower()
-    if any(s in lowered for s in _FORBIDDEN_KEY_SUBSTRINGS):
-        return True
-    return any(seg in _FORBIDDEN_KEY_SEGMENTS for seg in lowered.split("_"))
+    # Check the key as written and with camelCase split into words.
+    for form in (key.lower(), _CAMEL_BOUNDARY_RE.sub("_", key).lower()):
+        if any(s in form for s in _FORBIDDEN_KEY_SUBSTRINGS):
+            return True
+        if any(seg in _FORBIDDEN_KEY_SEGMENTS for seg in form.split("_")):
+            return True
+    return False
 
 
 def _validate_metadata(value: Any) -> Mapping[str, Any]:
