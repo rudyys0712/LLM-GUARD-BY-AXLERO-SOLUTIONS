@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ HEX_TOKEN_RE = re.compile(r"\b(?:0[xX])?([0-9A-Fa-f]{16,})\b")
 HEX_ESCAPE_RE = re.compile(r"(?:\\[xX][0-9A-Fa-f]{2}){8,}")
 PURE_HEX_RE = re.compile(r"^[0-9A-Fa-f]{16,}$")
 URL_ENCODED_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,6}|#x[0-9A-Fa-f]{2,5}|[A-Za-z]{2,10});")
 TOKEN_RE = re.compile(r"[A-Za-z0-9@$]+")
 
 # Cyrillic & Greek confusable homoglyphs not folded by Unicode NFKC
@@ -110,6 +112,21 @@ def _decode_url_encoding(text: str) -> tuple[str, bool]:
     return current, decoded_any
 
 
+def _decode_html_entities(text: str) -> tuple[str, bool]:
+    """Decode single or double HTML-encoded entities (e.g., &#105;gnore or &lt;script&gt;)."""
+    current = text
+    decoded_any = False
+    for _ in range(2):
+        if not HTML_ENTITY_RE.search(current):
+            break
+        candidate = html.unescape(current)
+        if candidate == current:
+            break
+        current = candidate
+        decoded_any = True
+    return current, decoded_any
+
+
 def _is_readable_payload(decoded: str, min_printable_ratio: float = 0.85) -> bool:
     if len(decoded) < 8:
         return False
@@ -183,6 +200,12 @@ def normalize_prompt(prompt: str) -> NormalizationReport:
         techniques.append("URL_ENCODING")
         text = url_decoded
 
+    # 3b. Decode HTML / numeric character entities (stops &#x69;gnore & &lt;script&gt; evasion)
+    html_decoded, html_changed = _decode_html_entities(text)
+    if html_changed:
+        techniques.append("HTML_ENTITY_ENCODING")
+        text = html_decoded
+
     # 4. Extract embedded Base64 & Hex payloads before leetspeak translation
     decoded_payloads = _extract_base64_payloads(text)
     if decoded_payloads:
@@ -209,6 +232,7 @@ def normalize_prompt(prompt: str) -> NormalizationReport:
         inner = ZERO_WIDTH_RE.sub("", item)
         inner = unicodedata.normalize("NFKC", inner).translate(CONFUSABLE_MAP)
         inner, _ = _decode_url_encoding(inner)
+        inner, _ = _decode_html_entities(inner)
         inner, _ = _normalize_leetspeak(inner)
         if inner != item and inner not in enriched_decoded:
             enriched_decoded.append(inner)
