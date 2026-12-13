@@ -24,8 +24,6 @@ class RedTeamCheckResponse(BaseModel):
 
 class ChatRequest(BaseModel):
     prompt: str
-    user_id: str = "anonymous"
-    role: str = "user"
     sensitivity: float | None = Field(default=None, ge=0.1, le=0.85)
     model: str | None = None
 

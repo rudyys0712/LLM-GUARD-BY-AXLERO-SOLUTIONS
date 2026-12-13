@@ -1,7 +1,9 @@
 """Role 2 ? LLM-Guard FastAPI Reverse Proxy Gateway."""
 from __future__ import annotations
 
+import inspect
 import os
+import threading
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -10,7 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
@@ -86,17 +88,46 @@ async def _unhandled_exception_handler(request, exc: Exception) -> JSONResponse:
         content={"detail": "Internal server error."},
     )
 
+_POLICY_LOCK = threading.Lock()
 _ACTIVE_POLICY: FirewallPolicy = load_policy()
 
 
 def get_active_policy() -> FirewallPolicy:
-    return _ACTIVE_POLICY
+    with _POLICY_LOCK:
+        return _ACTIVE_POLICY
 
 
 def set_active_policy(policy: FirewallPolicy) -> FirewallPolicy:
     global _ACTIVE_POLICY
-    _ACTIVE_POLICY = policy
-    return _ACTIVE_POLICY
+    with _POLICY_LOCK:
+        _ACTIVE_POLICY = policy
+        return _ACTIVE_POLICY
+
+
+def _resolve_chat_identity(
+    request: Request,
+    x_api_key: Optional[str],
+    authorization: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Resolve server-verified identity for /v1/chat; never trust client X-User-ID/X-User-Role headers."""
+    if not x_api_key and not authorization:
+        return None, None
+    try:
+        params = inspect.signature(resolve_request_user).parameters
+        kwargs: dict[str, Any] = {}
+        for name in params:
+            if name == "request":
+                kwargs[name] = request
+            elif name == "x_api_key":
+                kwargs[name] = x_api_key
+            elif name == "authorization":
+                kwargs[name] = authorization
+            else:
+                kwargs[name] = None
+        user = resolve_request_user(**kwargs)
+        return user.user_id, user.role.value
+    except Exception:
+        return None, None
 
 
 @app.get("/health")
@@ -112,7 +143,7 @@ def health_check() -> dict[str, Any]:
         },
         "policy_status": {
             "loaded": True,
-            "ml_classifier_enabled": _ACTIVE_POLICY.enable_ml_classifier,
+            "ml_classifier_enabled": get_active_policy().enable_ml_classifier,
         },
     }
 
@@ -259,9 +290,8 @@ def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
     res = evaluate_prompt(
         payload.prompt,
         sensitivity=payload.sensitivity,
-        policy=_ACTIVE_POLICY,
+        policy=get_active_policy(),
     )
-    telemetry.record(allowed=res["allowed"], latency_ms=res["latency_ms"])
     return RedTeamCheckResponse(
         blocked=not res["allowed"],
         allowed=res["allowed"],
@@ -285,15 +315,16 @@ def batch_evaluate(
     return evaluate_batch(
         payload.prompts,
         sensitivity=payload.sensitivity,
-        policy=_ACTIVE_POLICY,
+        policy=get_active_policy(),
     )
 
 
 @app.post("/v1/chat", response_model=ChatResponse)
 def chat_proxy(
     payload: ChatRequest,
-    x_user_id: Optional[str] = Header(default=None, alias="X-User-ID"),
-    x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
+    request: Request,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> Any:
     """
     Main Zero-Trust LLM Proxy endpoint:
@@ -301,16 +332,29 @@ def chat_proxy(
     2. Role 4 Input DLP Masking
     3. Upstream LLM Call
     4. Role 4 Output DLP Redaction
-    5. Role 3 SIEM Structured Audit Logging
+    5. Role 3 SIEM Structured Audit Logging (server-verified identity only)
     """
+    verified_user_id, verified_user_role = _resolve_chat_identity(
+        request, x_api_key, authorization
+    )
+    require_chat_auth = (
+        os.getenv("LLM_GUARD_REQUIRE_CHAT_AUTH", "false").strip().lower() == "true"
+    )
+    if require_chat_auth and verified_user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required for /v1/chat.",
+        )
+
+    active_policy = get_active_policy()
     effective_sensitivity = (
-        max(_ACTIVE_POLICY.sensitivity, payload.sensitivity)
+        max(active_policy.sensitivity, payload.sensitivity)
         if payload.sensitivity is not None
         else None
     )
     result = run_security_pipeline(
         prompt=payload.prompt,
-        policy=_ACTIVE_POLICY,
+        policy=active_policy,
         sensitivity=effective_sensitivity,
         model=payload.model,
     )
@@ -323,8 +367,8 @@ def chat_proxy(
     )
     siem_bridge.record_chat_decision(
         result,
-        user_id=x_user_id,
-        user_role=x_user_role,
+        user_id=verified_user_id,
+        user_role=verified_user_role,
     )
     if result["blocked"]:
         return JSONResponse(status_code=403, content=result)
@@ -337,7 +381,7 @@ def read_policy(
         require_permission(Permission.VIEW_SYSTEM_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    return _ACTIVE_POLICY.to_dict()
+    return get_active_policy().to_dict()
 
 
 @app.put("/v1/policy")
@@ -347,10 +391,13 @@ def update_policy(
         require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    current = _ACTIVE_POLICY.to_dict()
+    global _ACTIVE_POLICY
     updates = payload.model_dump(exclude_none=True)
-    current.update(updates)
-    updated = set_active_policy(FirewallPolicy.from_dict(current))
+    with _POLICY_LOCK:
+        current = _ACTIVE_POLICY.to_dict()
+        current.update(updates)
+        _ACTIVE_POLICY = FirewallPolicy.from_dict(current)
+        updated = _ACTIVE_POLICY
     siem_bridge.record_policy_change(
         user_id=user.user_id,
         user_role=user.role.value,
