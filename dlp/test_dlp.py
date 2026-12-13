@@ -87,7 +87,7 @@ def test_reject_invalid_aadhaar_checksum():
 
 
 def test_detect_pan():
-    findings = detect_sensitive_data("PAN: ABCDE1234F")
+    findings = detect_sensitive_data("PAN: ABCPA1234F")
 
     assert any(item["type"] == "PAN" for item in findings)
 
@@ -97,14 +97,48 @@ def test_reject_invalid_pan_format():
 
     assert not any(item["type"] == "PAN" for item in findings)
 
+def test_reject_invalid_pan_category():
+    findings = detect_sensitive_data("PAN: ABCDE1234F")
+
+    assert not any(item["type"] == "PAN" for item in findings)
+
+
+def test_detect_valid_pan_categories():
+    valid_pans = [
+    "ABCPA1234F",  # P - Individual
+    "ABCCA1234F",  # C - Company
+    "ABCHA1234F",  # H - HUF
+    "ABCFA1234F",  # F - Firm
+    "ABCAA1234F",  # A - Association of Persons
+    "ABCTA1234F",  # T - Trust
+    "ABCBA1234F",  # B - Body of Individuals
+    "ABCLA1234F",  # L - Local Authority
+    "ABCJA1234F",  # J - Artificial Juridical Person
+    "ABCGA1234F",  # G - Government
+    ]
+
+    for pan in valid_pans:
+        findings = detect_sensitive_data(f"PAN: {pan}")
+
+        assert any(
+            item["type"] == "PAN" and item["value"] == pan
+            for item in findings
+        )
+
+
+def test_detect_lowercase_pan():
+    findings = detect_sensitive_data("PAN: abcpa1234f")
+
+    assert any(item["type"] == "PAN" for item in findings)
+
 
 def test_mask_aadhaar_and_pan():
     result = mask_sensitive_data(
-        "Aadhaar: 123456789010, PAN: ABCDE1234F"
+        "Aadhaar: 123456789010, PAN: ABCPA1234F"
     )
 
     assert "[REDACTED_AADHAAR]" in result["sanitized_text"]
     assert "[REDACTED_PAN]" in result["sanitized_text"]
 
     assert "123456789010" not in result["sanitized_text"]
-    assert "ABCDE1234F" not in result["sanitized_text"]
+    assert "ABCPA1234F" not in result["sanitized_text"]

@@ -18,7 +18,7 @@ SSN_PATTERN = re.compile(
 )
 
 PAN_PATTERN = re.compile(
-    r"(?<![A-Z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Z0-9])",
+    r"(?<![A-Z0-9])[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z](?![A-Z0-9])",
     re.IGNORECASE
 )
 
