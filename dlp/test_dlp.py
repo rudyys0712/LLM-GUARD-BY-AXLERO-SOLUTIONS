@@ -241,3 +241,33 @@ def test_mask_passport():
         "Passport: [REDACTED_PASSPORT]"
     )
     assert "PASSPORT" in result["entities"]
+
+
+def test_ignore_phone_like_order_id():
+    findings = detect_sensitive_data("Order ID: 1234567890")
+
+    assert not any(item["type"] == "PHONE" for item in findings)
+
+
+def test_ignore_phone_like_reference_number():
+    findings = detect_sensitive_data("Reference: 9876543210123")
+
+    assert not any(item["type"] == "PHONE" for item in findings)
+
+
+def test_ignore_phone_like_version_number():
+    findings = detect_sensitive_data("Version: 123456789012")
+
+    assert not any(item["type"] == "PHONE" for item in findings)
+
+
+def test_ignore_invoice_number_as_aadhaar():
+    findings = detect_sensitive_data("Invoice: 202612130001")
+
+    assert not any(item["type"] == "AADHAAR" for item in findings)
+
+
+def test_retain_phone_detection_with_context():
+    findings = detect_sensitive_data("Mobile: +919876543210")
+
+    assert any(item["type"] == "PHONE" for item in findings)

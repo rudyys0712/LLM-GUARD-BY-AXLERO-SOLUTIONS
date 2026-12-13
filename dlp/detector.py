@@ -36,6 +36,16 @@ AADHAAR_PATTERN = re.compile(
     r"(?<!\d)(?:\d{4}[ -]?){2}\d{4}(?!\d)"
 )
 
+NON_PII_NUMERIC_LABEL_PATTERN = re.compile(
+    r"\b(?:"
+    r"order\s*(?:id|no|number)"
+    r"|invoice(?:\s*(?:id|no|number))?"
+    r"|reference(?:\s*(?:id|no|number))?"
+    r"|version"
+    r")\s*[:#=\-]?\s*$",
+    re.IGNORECASE
+)
+
 API_KEY_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -108,6 +118,11 @@ def _passes_luhn(number: str) -> bool:
 
     return checksum % 10 == 0
 
+def _has_non_pii_numeric_context(text: str, start: int) -> bool:
+    """Check whether a numeric value is immediately preceded by a non-PII label."""
+    prefix = text[max(0, start - 40):start]
+    return bool(NON_PII_NUMERIC_LABEL_PATTERN.search(prefix))
+
 
 def detect_sensitive_data(text: str) -> list[dict]:
     """Detect sensitive information in text."""
@@ -141,12 +156,16 @@ def detect_sensitive_data(text: str) -> list[dict]:
     add_matches(IFSC_PATTERN, "IFSC")
     add_matches(PASSPORT_PATTERN, "PASSPORT")
 
-    # Aadhaar: format and checksum validation
+    # Aadhaar: format, checksum, and context validation
     for match in AADHAAR_PATTERN.finditer(text):
         value = match.group()
         digits = re.sub(r"\D", "", value)
 
-        if len(digits) == 12 and _passes_verhoeff(digits):
+        if (
+            len(digits) == 12
+            and _passes_verhoeff(digits)
+            and not _has_non_pii_numeric_context(text, match.start())
+        ):
             findings.append({
                 "type": "AADHAAR",
                 "value": value,
@@ -167,19 +186,27 @@ def detect_sensitive_data(text: str) -> list[dict]:
                 "end": match.end(),
             })
 
-    add_matches(PHONE_PATTERN, "PHONE")
+    # Phone numbers: ignore non-PII numeric contexts
+    for match in PHONE_PATTERN.finditer(text):
+        if not _has_non_pii_numeric_context(text, match.start()):
+            findings.append({
+                "type": "PHONE",
+                "value": match.group(),
+                "start": match.start(),
+                "end": match.end(),
+            })
 
     priority = {
-    "API_KEY": 0,
-    "CREDIT_CARD": 1,
-    "AADHAAR": 2,
-    "SSN": 3,
-    "PAN": 4,
-    "IFSC": 5,
-    "PASSPORT": 6,
-    "EMAIL": 7,
-    "PHONE": 8,
-}
+        "API_KEY": 0,
+        "CREDIT_CARD": 1,
+        "AADHAAR": 2,
+        "SSN": 3,
+        "PAN": 4,
+        "IFSC": 5,
+        "PASSPORT": 6,
+        "EMAIL": 7,
+        "PHONE": 8,
+    }
 
     findings.sort(
         key=lambda item: (item["start"], priority[item["type"]])
