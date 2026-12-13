@@ -1,9 +1,7 @@
 """Role 2 ? LLM-Guard FastAPI Reverse Proxy Gateway."""
 from __future__ import annotations
 
-import inspect
 import os
-import threading
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -12,7 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
@@ -32,8 +30,11 @@ from proxy.schemas import (
 from proxy.siem_bridge import ProxySIEMBridge
 from proxy.telemetry import ProxyTelemetry
 from rbac_siem.api.config import router as rbac_config_router
+from rbac_siem.api.logs import get_siem_storage
+from rbac_siem.api.logs import router as siem_logs_router
 from rbac_siem.rbac import (
     AuthenticatedUser,
+    AuthenticationRequiredError,
     Permission,
     get_current_user,
     get_role_permissions,
@@ -41,7 +42,7 @@ from rbac_siem.rbac import (
     require_permission,
 )
 from rbac_siem.siem.event_schema import EventType
-from rbac_siem.siem.log_storage import StorageValidationError
+from rbac_siem.siem.log_storage import SIEMStorage, StorageValidationError
 
 rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
 telemetry = ProxyTelemetry()
@@ -59,6 +60,9 @@ app = FastAPI(
 register_exception_handlers(app)
 app.dependency_overrides[get_current_user] = resolve_request_user
 app.include_router(rbac_config_router)
+app.include_router(siem_logs_router)
+# Read from the same database the proxy writes SIEM events to.
+app.dependency_overrides[get_siem_storage] = lambda: SIEMStorage(db_path=siem_bridge.db_path)
 app.add_middleware(ProxySecurityMiddleware, limiter=rate_limiter)
 def _get_allowed_origins() -> list[str]:
     """Read explicit CORS origins from LLM_GUARD_ALLOWED_ORIGINS (no wildcard + credentials)."""
@@ -88,46 +92,17 @@ async def _unhandled_exception_handler(request, exc: Exception) -> JSONResponse:
         content={"detail": "Internal server error."},
     )
 
-_POLICY_LOCK = threading.Lock()
 _ACTIVE_POLICY: FirewallPolicy = load_policy()
 
 
 def get_active_policy() -> FirewallPolicy:
-    with _POLICY_LOCK:
-        return _ACTIVE_POLICY
+    return _ACTIVE_POLICY
 
 
 def set_active_policy(policy: FirewallPolicy) -> FirewallPolicy:
     global _ACTIVE_POLICY
-    with _POLICY_LOCK:
-        _ACTIVE_POLICY = policy
-        return _ACTIVE_POLICY
-
-
-def _resolve_chat_identity(
-    request: Request,
-    x_api_key: Optional[str],
-    authorization: Optional[str],
-) -> tuple[Optional[str], Optional[str]]:
-    """Resolve server-verified identity for /v1/chat; never trust client X-User-ID/X-User-Role headers."""
-    if not x_api_key and not authorization:
-        return None, None
-    try:
-        params = inspect.signature(resolve_request_user).parameters
-        kwargs: dict[str, Any] = {}
-        for name in params:
-            if name == "request":
-                kwargs[name] = request
-            elif name == "x_api_key":
-                kwargs[name] = x_api_key
-            elif name == "authorization":
-                kwargs[name] = authorization
-            else:
-                kwargs[name] = None
-        user = resolve_request_user(**kwargs)
-        return user.user_id, user.role.value
-    except Exception:
-        return None, None
+    _ACTIVE_POLICY = policy
+    return _ACTIVE_POLICY
 
 
 @app.get("/health")
@@ -141,10 +116,7 @@ def health_check() -> dict[str, Any]:
             "rbac": "active",
             "siem": "active",
         },
-        "policy_status": {
-            "loaded": True,
-            "ml_classifier_enabled": get_active_policy().enable_ml_classifier,
-        },
+        "policy": _ACTIVE_POLICY.to_dict(),
     }
 
 
@@ -290,8 +262,9 @@ def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
     res = evaluate_prompt(
         payload.prompt,
         sensitivity=payload.sensitivity,
-        policy=get_active_policy(),
+        policy=_ACTIVE_POLICY,
     )
+    telemetry.record(allowed=res["allowed"], latency_ms=res["latency_ms"])
     return RedTeamCheckResponse(
         blocked=not res["allowed"],
         allowed=res["allowed"],
@@ -315,16 +288,25 @@ def batch_evaluate(
     return evaluate_batch(
         payload.prompts,
         sensitivity=payload.sensitivity,
-        policy=get_active_policy(),
+        policy=_ACTIVE_POLICY,
     )
+
+
+def _optional_request_user(
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> Optional[AuthenticatedUser]:
+    """Identity for audit records only; unauthenticated callers are recorded as unknown."""
+    try:
+        return resolve_request_user(x_api_key, authorization)
+    except (AuthenticationRequiredError, HTTPException):
+        return None
 
 
 @app.post("/v1/chat", response_model=ChatResponse)
 def chat_proxy(
     payload: ChatRequest,
-    request: Request,
-    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
-    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    user: Optional[AuthenticatedUser] = Depends(_optional_request_user),
 ) -> Any:
     """
     Main Zero-Trust LLM Proxy endpoint:
@@ -332,30 +314,12 @@ def chat_proxy(
     2. Role 4 Input DLP Masking
     3. Upstream LLM Call
     4. Role 4 Output DLP Redaction
-    5. Role 3 SIEM Structured Audit Logging (server-verified identity only)
+    5. Role 3 SIEM Structured Audit Logging
     """
-    verified_user_id, verified_user_role = _resolve_chat_identity(
-        request, x_api_key, authorization
-    )
-    require_chat_auth = (
-        os.getenv("LLM_GUARD_REQUIRE_CHAT_AUTH", "false").strip().lower() == "true"
-    )
-    if require_chat_auth and verified_user_id is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication required for /v1/chat.",
-        )
-
-    active_policy = get_active_policy()
-    effective_sensitivity = (
-        max(active_policy.sensitivity, payload.sensitivity)
-        if payload.sensitivity is not None
-        else None
-    )
     result = run_security_pipeline(
         prompt=payload.prompt,
-        policy=active_policy,
-        sensitivity=effective_sensitivity,
+        policy=_ACTIVE_POLICY,
+        sensitivity=payload.sensitivity,
         model=payload.model,
     )
     input_pii = bool((result.get("input_dlp") or {}).get("pii_detected"))
@@ -367,8 +331,8 @@ def chat_proxy(
     )
     siem_bridge.record_chat_decision(
         result,
-        user_id=verified_user_id,
-        user_role=verified_user_role,
+        user_id=user.user_id if user else None,
+        user_role=user.role.value if user else None,
     )
     if result["blocked"]:
         return JSONResponse(status_code=403, content=result)
@@ -381,7 +345,7 @@ def read_policy(
         require_permission(Permission.VIEW_SYSTEM_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    return get_active_policy().to_dict()
+    return _ACTIVE_POLICY.to_dict()
 
 
 @app.put("/v1/policy")
@@ -391,13 +355,10 @@ def update_policy(
         require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    global _ACTIVE_POLICY
+    current = _ACTIVE_POLICY.to_dict()
     updates = payload.model_dump(exclude_none=True)
-    with _POLICY_LOCK:
-        current = _ACTIVE_POLICY.to_dict()
-        current.update(updates)
-        _ACTIVE_POLICY = FirewallPolicy.from_dict(current)
-        updated = _ACTIVE_POLICY
+    current.update(updates)
+    updated = set_active_policy(FirewallPolicy.from_dict(current))
     siem_bridge.record_policy_change(
         user_id=user.user_id,
         user_role=user.role.value,
