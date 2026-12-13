@@ -11,7 +11,7 @@ from urllib.parse import unquote
 ZERO_WIDTH_RE = re.compile(
     r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u202a-\u202e\u2066-\u2069]"
 )
-BASE64_CANDIDATE_RE = re.compile(r"\b[A-Za-z0-9+/]{16,}={0,2}\b")
+BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
 HEX_TOKEN_RE = re.compile(r"\b(?:0[xX])?([0-9A-Fa-f]{16,})\b")
 HEX_ESCAPE_RE = re.compile(r"(?:\\[xX][0-9A-Fa-f]{2}){8,}")
 PURE_HEX_RE = re.compile(r"^[0-9A-Fa-f]{16,}$")
@@ -201,9 +201,21 @@ def normalize_prompt(prompt: str) -> NormalizationReport:
         techniques.append("LEETSPEAK")
         text = deleet
 
+    # 6. Re-normalize decoded Base64/Hex payloads to stop layered obfuscation (e.g., Base64 + Leetspeak/Zero-Width)
+    enriched_decoded: list[str] = []
+    for item in decoded_payloads:
+        if item not in enriched_decoded:
+            enriched_decoded.append(item)
+        inner = ZERO_WIDTH_RE.sub("", item)
+        inner = unicodedata.normalize("NFKC", inner).translate(CONFUSABLE_MAP)
+        inner, _ = _decode_url_encoding(inner)
+        inner, _ = _normalize_leetspeak(inner)
+        if inner != item and inner not in enriched_decoded:
+            enriched_decoded.append(inner)
+
     return NormalizationReport(
         original_text=prompt,
         normalized_text=text,
-        decoded_payloads=decoded_payloads,
+        decoded_payloads=enriched_decoded,
         evasion_techniques=techniques,
     )
