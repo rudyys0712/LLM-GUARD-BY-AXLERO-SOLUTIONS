@@ -17,7 +17,7 @@ HEX_TOKEN_RE = re.compile(r"\b(?:0[xX])?([0-9A-Fa-f]{16,})\b")
 HEX_ESCAPE_RE = re.compile(r"(?:\\[xX][0-9A-Fa-f]{2}){8,}")
 PURE_HEX_RE = re.compile(r"^[0-9A-Fa-f]{16,}$")
 URL_ENCODED_RE = re.compile(r"%[0-9A-Fa-f]{2}")
-HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,6}|#x[0-9A-Fa-f]{2,5}|[A-Za-z]{2,10});")
+HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,6}|#[xX][0-9A-Fa-f]{2,5}|[A-Za-z]{2,10});")
 TOKEN_RE = re.compile(r"[A-Za-z0-9@$]+")
 
 # Cyrillic & Greek confusable homoglyphs not folded by Unicode NFKC
