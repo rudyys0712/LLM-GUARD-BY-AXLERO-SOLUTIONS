@@ -22,6 +22,11 @@ PAN_PATTERN = re.compile(
     re.IGNORECASE
 )
 
+IFSC_PATTERN = re.compile(
+    r"(?<![A-Z0-9])[A-Z]{4}0[A-Z0-9]{6}(?![A-Z0-9])",
+    re.IGNORECASE
+)
+
 AADHAAR_PATTERN = re.compile(
     r"(?<!\d)(?:\d{4}[ -]?){2}\d{4}(?!\d)"
 )
@@ -128,6 +133,7 @@ def detect_sensitive_data(text: str) -> list[dict]:
     add_matches(EMAIL_PATTERN, "EMAIL")
     add_matches(SSN_PATTERN, "SSN")
     add_matches(PAN_PATTERN, "PAN")
+    add_matches(IFSC_PATTERN, "IFSC")
 
     # Aadhaar: format and checksum validation
     for match in AADHAAR_PATTERN.finditer(text):
@@ -158,14 +164,15 @@ def detect_sensitive_data(text: str) -> list[dict]:
     add_matches(PHONE_PATTERN, "PHONE")
 
     priority = {
-        "API_KEY": 0,
-        "CREDIT_CARD": 1,
-        "AADHAAR": 2,
-        "SSN": 3,
-        "PAN": 4,
-        "EMAIL": 5,
-        "PHONE": 6,
-    }
+    "API_KEY": 0,
+    "CREDIT_CARD": 1,
+    "AADHAAR": 2,
+    "SSN": 3,
+    "PAN": 4,
+    "IFSC": 5,
+    "EMAIL": 6,
+    "PHONE": 7,
+}
 
     findings.sort(
         key=lambda item: (item["start"], priority[item["type"]])
