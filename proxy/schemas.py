@@ -43,14 +43,14 @@ class ChatResponse(BaseModel):
 
 class PolicyUpdateRequest(BaseModel):
     sensitivity: float | None = Field(default=None, ge=0.1, le=0.85)
-    max_length: int | None = Field(default=None, ge=1)
-    extra_banned_keywords: list[str] | None = None
-    allowlist_exact: list[str] | None = None
+    max_length: int | None = Field(default=None, ge=1, le=20000)
+    extra_banned_keywords: list[str] | None = Field(default=None, max_length=200)
+    allowlist_exact: list[str] | None = Field(default=None, max_length=200)
     enable_ml_classifier: bool | None = None
 
 
 class BatchEvaluateRequest(BaseModel):
-    prompts: list[str]
+    prompts: list[str] = Field(..., max_length=100)
     sensitivity: float | None = Field(default=None, ge=0.1, le=0.85)
 
 

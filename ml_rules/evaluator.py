@@ -1,6 +1,7 @@
 """Unified Role 5 Entry-Point: Two-Layer Firewall (Rules Engine + ML Classifier)."""
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
@@ -10,6 +11,7 @@ from ml_rules.policy import FirewallPolicy
 from ml_rules.rules_engine import evaluate_rules
 from ml_rules.schemas import EvaluationResult
 
+_logger = logging.getLogger(__name__)
 _CLASSIFIER_INSTANCE: JailbreakClassifier | None = None
 
 
@@ -68,7 +70,8 @@ def evaluate_prompt(
             candidates.append(norm.normalized_text)
         candidates.extend(norm.decoded_payloads)
         risk_score = max(classifier.predict_risk(text) for text in candidates)
-    except Exception as exc:
+    except Exception:
+        _logger.exception("ML classifier evaluation failed; failing closed.")
         latency = round((time.perf_counter() - start) * 1000, 3)
         return EvaluationResult(
             allowed=False,
@@ -76,7 +79,7 @@ def evaluate_prompt(
             severity="HIGH",
             owasp_llm_category="LLM01: Prompt Injection",
             triggered_rule="ML_CLASSIFIER_FAIL_CLOSED",
-            reason=f"ML classifier error (fail-closed): {exc}",
+            reason="ML classifier unavailable; request blocked fail-closed.",
             latency_ms=latency,
         ).to_dict()
 
