@@ -39,3 +39,4 @@ pytest proxy/ -v
 - Rejects malformed or negative `Content-Length` headers with `HTTP 400`.
 - Enforces API `Content-Security-Policy`, `Permissions-Policy`, and `X-Permitted-Cross-Domain-Policies` headers.
 - Enforces explicit CORS origin allowlisting via `LLM_GUARD_ALLOWED_ORIGINS` (disables wildcard `*` with credentials) and generic `HTTP 500` responses to prevent stack-trace leakage (CWE-209).
+- Prevents `/health` policy disclosure, blocks `/v1/chat` sensitivity downgrade below active policy, preserves SIEM evidence when untrusted identity headers fail validation, and enforces batch/policy schema DoS bounds.
