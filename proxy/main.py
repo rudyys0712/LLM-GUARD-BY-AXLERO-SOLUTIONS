@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -92,17 +93,20 @@ async def _unhandled_exception_handler(request, exc: Exception) -> JSONResponse:
         content={"detail": "Internal server error."},
     )
 
+_POLICY_LOCK = threading.Lock()
 _ACTIVE_POLICY: FirewallPolicy = load_policy()
 
 
 def get_active_policy() -> FirewallPolicy:
-    return _ACTIVE_POLICY
+    with _POLICY_LOCK:
+        return _ACTIVE_POLICY
 
 
 def set_active_policy(policy: FirewallPolicy) -> FirewallPolicy:
     global _ACTIVE_POLICY
-    _ACTIVE_POLICY = policy
-    return _ACTIVE_POLICY
+    with _POLICY_LOCK:
+        _ACTIVE_POLICY = policy
+        return _ACTIVE_POLICY
 
 
 @app.get("/health")
@@ -116,7 +120,10 @@ def health_check() -> dict[str, Any]:
             "rbac": "active",
             "siem": "active",
         },
-        "policy": _ACTIVE_POLICY.to_dict(),
+        "policy_status": {
+            "loaded": True,
+            "ml_classifier_enabled": get_active_policy().enable_ml_classifier,
+        },
     }
 
 
@@ -262,9 +269,8 @@ def redteam_check(payload: RedTeamCheckRequest) -> RedTeamCheckResponse:
     res = evaluate_prompt(
         payload.prompt,
         sensitivity=payload.sensitivity,
-        policy=_ACTIVE_POLICY,
+        policy=get_active_policy(),
     )
-    telemetry.record(allowed=res["allowed"], latency_ms=res["latency_ms"])
     return RedTeamCheckResponse(
         blocked=not res["allowed"],
         allowed=res["allowed"],
@@ -288,7 +294,7 @@ def batch_evaluate(
     return evaluate_batch(
         payload.prompts,
         sensitivity=payload.sensitivity,
-        policy=_ACTIVE_POLICY,
+        policy=get_active_policy(),
     )
 
 
@@ -316,10 +322,25 @@ def chat_proxy(
     4. Role 4 Output DLP Redaction
     5. Role 3 SIEM Structured Audit Logging
     """
+    require_chat_auth = (
+        os.getenv("LLM_GUARD_REQUIRE_CHAT_AUTH", "false").strip().lower() == "true"
+    )
+    if require_chat_auth and user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required for /v1/chat.",
+        )
+
+    active_policy = get_active_policy()
+    effective_sensitivity = (
+        max(active_policy.sensitivity, payload.sensitivity)
+        if payload.sensitivity is not None
+        else None
+    )
     result = run_security_pipeline(
         prompt=payload.prompt,
-        policy=_ACTIVE_POLICY,
-        sensitivity=payload.sensitivity,
+        policy=active_policy,
+        sensitivity=effective_sensitivity,
         model=payload.model,
     )
     input_pii = bool((result.get("input_dlp") or {}).get("pii_detected"))
@@ -345,7 +366,7 @@ def read_policy(
         require_permission(Permission.VIEW_SYSTEM_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    return _ACTIVE_POLICY.to_dict()
+    return get_active_policy().to_dict()
 
 
 @app.put("/v1/policy")
@@ -355,10 +376,13 @@ def update_policy(
         require_permission(Permission.MODIFY_FIREWALL_CONFIG, user_dependency=resolve_request_user)
     ),
 ) -> dict[str, Any]:
-    current = _ACTIVE_POLICY.to_dict()
+    global _ACTIVE_POLICY
     updates = payload.model_dump(exclude_none=True)
-    current.update(updates)
-    updated = set_active_policy(FirewallPolicy.from_dict(current))
+    with _POLICY_LOCK:
+        current = _ACTIVE_POLICY.to_dict()
+        current.update(updates)
+        _ACTIVE_POLICY = FirewallPolicy.from_dict(current)
+        updated = _ACTIVE_POLICY
     siem_bridge.record_policy_change(
         user_id=user.user_id,
         user_role=user.role.value,
