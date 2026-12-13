@@ -103,17 +103,32 @@ class ProxySIEMBridge:
                 metadata=safe_meta,
             )
         except SecurityEventValidationError:
-            return SecurityEvent(
-                event_type=event_type,
-                severity=severity,
-                action="PROXY_EVENT",
-                status=status,
-                source="proxy-gateway",
-                reason="Security event logged by proxy gateway.",
-                user_id=None,
-                user_role=None,
-                metadata={},
-            )
+            fallback_meta = dict(safe_meta)
+            fallback_meta["untrusted_identity_dropped"] = True
+            try:
+                return SecurityEvent(
+                    event_type=event_type,
+                    severity=severity,
+                    action=action.strip().upper(),
+                    status=status,
+                    source="proxy-gateway",
+                    reason=safe_reason,
+                    user_id=None,
+                    user_role=None,
+                    metadata=fallback_meta,
+                )
+            except SecurityEventValidationError:
+                return SecurityEvent(
+                    event_type=event_type,
+                    severity=severity,
+                    action="PROXY_EVENT",
+                    status=status,
+                    source="proxy-gateway",
+                    reason=safe_reason,
+                    user_id=None,
+                    user_role=None,
+                    metadata=fallback_meta,
+                )
 
     def record_event(
         self,

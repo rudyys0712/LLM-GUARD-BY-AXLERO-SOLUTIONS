@@ -110,7 +110,10 @@ def health_check() -> dict[str, Any]:
             "rbac": "active",
             "siem": "active",
         },
-        "policy": _ACTIVE_POLICY.to_dict(),
+        "policy_status": {
+            "loaded": True,
+            "ml_classifier_enabled": _ACTIVE_POLICY.enable_ml_classifier,
+        },
     }
 
 
@@ -300,10 +303,15 @@ def chat_proxy(
     4. Role 4 Output DLP Redaction
     5. Role 3 SIEM Structured Audit Logging
     """
+    effective_sensitivity = (
+        max(_ACTIVE_POLICY.sensitivity, payload.sensitivity)
+        if payload.sensitivity is not None
+        else None
+    )
     result = run_security_pipeline(
         prompt=payload.prompt,
         policy=_ACTIVE_POLICY,
-        sensitivity=payload.sensitivity,
+        sensitivity=effective_sensitivity,
         model=payload.model,
     )
     input_pii = bool((result.get("input_dlp") or {}).get("pii_detected"))
