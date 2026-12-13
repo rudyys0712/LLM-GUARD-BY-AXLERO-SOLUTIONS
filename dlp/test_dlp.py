@@ -142,3 +142,102 @@ def test_mask_aadhaar_and_pan():
 
     assert "123456789010" not in result["sanitized_text"]
     assert "ABCPA1234F" not in result["sanitized_text"]
+
+def test_detect_valid_ifsc():
+    findings = detect_sensitive_data("Bank IFSC: HDFC0123456")
+
+    assert any(
+        item["type"] == "IFSC"
+        and item["value"] == "HDFC0123456"
+        for item in findings
+    )
+
+
+def test_detect_lowercase_ifsc():
+    findings = detect_sensitive_data("Bank IFSC: hdfc0123456")
+
+    assert any(
+        item["type"] == "IFSC"
+        for item in findings
+    )
+
+
+def test_reject_invalid_ifsc():
+    invalid_codes = [
+        "HDFC1123456",  # Fifth character must be zero
+        "12340123456",  # First four characters must be letters
+        "HDFC012345",   # Too short
+        "HDFC01234567", # Too long
+    ]
+
+    for code in invalid_codes:
+        findings = detect_sensitive_data(f"IFSC: {code}")
+
+        assert not any(
+            item["type"] == "IFSC"
+            for item in findings
+        )
+
+
+def test_mask_ifsc():
+    result = mask_sensitive_data("Bank IFSC: HDFC0123456")
+
+    assert result["sanitized_text"] == (
+        "Bank IFSC: [REDACTED_IFSC]"
+    )
+    assert "IFSC" in result["entities"]
+
+
+def test_detect_valid_passport():
+    findings = detect_sensitive_data("Passport: A1234567")
+
+    assert any(
+        item["type"] == "PASSPORT"
+        and item["value"] == "A1234567"
+        for item in findings
+    )
+
+
+def test_detect_lowercase_passport():
+    findings = detect_sensitive_data("Passport: a1234567")
+
+    assert any(
+        item["type"] == "PASSPORT"
+        for item in findings
+    )
+
+
+def test_reject_invalid_passport():
+    invalid_numbers = [
+        "12345678",   # Must start with a letter
+        "AB123456",   # Must start with exactly one letter
+        "A123456",    # Too short
+        "A12345678",  # Too long
+        "A123456B",   # Must end with a digit
+    ]
+
+    for number in invalid_numbers:
+        findings = detect_sensitive_data(f"Passport: {number}")
+
+        assert not any(
+            item["type"] == "PASSPORT"
+            for item in findings
+        )
+
+
+def test_reject_passport_inside_longer_identifier():
+    findings = detect_sensitive_data("Passport: XA12345678")
+
+    assert not any(
+        item["type"] == "PASSPORT"
+        for item in findings
+    )
+
+
+def test_mask_passport():
+    result = mask_sensitive_data("Passport: A1234567")
+
+    assert result["sanitized_text"] == (
+        "Passport: [REDACTED_PASSPORT]"
+    )
+    assert "PASSPORT" in result["entities"]
