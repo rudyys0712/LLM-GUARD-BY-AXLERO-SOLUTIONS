@@ -1,1 +1,32 @@
+# Key Points of RBAC and SIEM
 
+## 1. Role-Based Access Control (RBAC)
+
+**RBAC** is a security mechanism that controls access to system resources based on the roles assigned to users.
+
+### Key Points
+- **Roles:** Define what a user is allowed to do.
+- **Permissions:** Specify which actions are permitted.
+- **User-Role Assignment:** Users receive access through assigned roles.
+- **Access Control:** Prevents unauthorized access to protected resources.
+- **Least Privilege:** Users should receive only the permissions required for their responsibilities.
+- **Role Validation:** Roles and permissions must be validated by the backend.
+- **Default Deny:** Access is denied when the required permission is missing.
+
+### Main RBAC Components
+- `roles.py` – Defines user roles.
+- `permissions.py` – Defines available permissions.
+- `access_control.py` – Handles permission checks.
+- `test_rbac.py` – Tests RBAC functionality.
+
+## 2. Security Information and Event Management (SIEM)
+
+**SIEM** is a security system that collects, stores, and monitors security-related events to support auditing and threat detection.
+
+### Key Points
+- **Event Collection:** Collects security events from different components.
+- **Event Schema:** Maintains a consistent structure for security events.
+- **Logging:** Records important system and security activities.
+- **Log Storage:** Stores events for later investigation.
+- **Severity Levels:** Classifies events according to their importance.
+- **Audit Trail:** Maintains
