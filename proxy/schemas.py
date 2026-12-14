@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RedTeamCheckRequest(BaseModel):
@@ -50,6 +50,22 @@ class PolicyUpdateRequest(BaseModel):
 class BatchEvaluateRequest(BaseModel):
     prompts: list[str] = Field(..., max_length=100)
     sensitivity: float | None = Field(default=None, ge=0.1, le=0.85)
+
+    @field_validator("prompts")
+    @classmethod
+    def _validate_batch_budget(cls, prompts: list[str]) -> list[str]:
+        total_chars = 0
+        for idx, item in enumerate(prompts):
+            if len(item) > 10_000:
+                raise ValueError(
+                    f"Prompt at index {idx} exceeds maximum length of 10000 characters."
+                )
+            total_chars += len(item)
+        if total_chars > 100_000:
+            raise ValueError(
+                "Combined batch character length exceeds maximum budget of 100000 characters."
+            )
+        return prompts
 
 
 class BatchEvaluateResponse(BaseModel):
