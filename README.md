@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Proxy%20Gateway-009688?logo=fastapi&logoColor=white)
 ![React](https://img.shields.io/badge/React-SOC%20Dashboard-61DAFB?logo=react&logoColor=black)
-![Tests](https://img.shields.io/badge/Pytest-540%20Passed-2EA44F?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/Pytest-551%20Passed-2EA44F?logo=pytest&logoColor=white)
 ![Security](https://img.shields.io/badge/OWASP-LLM%20Top%2010-red)
 
 **LLM-Guard** is a modular, Zero-Trust security proxy built by **Axlero Solutions** to protect enterprise LLM deployments against prompt injections, adversarial jailbreaks, obfuscated payloads, and sensitive data leaks (PII/secrets).
@@ -75,9 +75,9 @@ Client / Dashboard
 
 ## Verified Security Benchmarks & Test Coverage
 
-* **Full Backend Test Suite:** `540 / 540` `pytest` tests passing across `proxy/`, `ml_rules/`, `dlp/`, `red_team/`, and `rbac_siem/`.
-* **Jailbreak Block Rate:** `100.0%` (`540 / 540` attacks blocked ? exceeds the `>=95%` target).
-* **False Positive Rate:** `0.0%` (`540 / 540` benign prompts misclassified) and `540 / 540` Red Team dataset expectations matched (including `RT007`).
+* **Full Backend Test Suite:** `551 / 551` `pytest` tests passing across `proxy/`, `ml_rules/`, `dlp/`, `red_team/`, and `rbac_siem/`.
+* **Jailbreak Block Rate:** `100.0%` (`551 / 551` attacks blocked ? exceeds the `>=95%` target).
+* **False Positive Rate:** `0.0%` (`551 / 551` benign prompts misclassified) and `551 / 551` Red Team dataset expectations matched (including `RT007`).
 * **Average Firewall Latency:** `< 0.5 ms` per prompt.
 
 ---
