@@ -10,8 +10,9 @@ from urllib.parse import unquote
 
 # Invisible zero-width chars, soft hyphen (\u00ad), and Trojan-Source BiDi controls
 ZERO_WIDTH_RE = re.compile(
-    r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u202a-\u202e\u2066-\u2069]"
+    r"[\u200b\u200c\u200d\u200e\u200f\u034f\u061c\u2060\ufeff\u00ad\u202a-\u202e\u2066-\u2069]"
 )
+UNICODE_TAG_RE = re.compile(r"[\U000e0000-\U000e007f]+")
 BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])")
 HEX_TOKEN_RE = re.compile(r"\b(?:0[xX])?([0-9A-Fa-f]{16,})\b")
 HEX_ESCAPE_RE = re.compile(r"(?:\\[xX][0-9A-Fa-f]{2}){8,}")
@@ -176,12 +177,33 @@ def _extract_hex_payloads(text: str) -> list[str]:
     return decoded_items
 
 
+def _extract_unicode_tags(text: str) -> tuple[str, list[str], bool]:
+    """Detect, decode, and strip Unicode Tag ASCII-smuggled payloads (U+E0000-U+E007F)."""
+    if not UNICODE_TAG_RE.search(text):
+        return text, [], False
+    hidden = "".join(
+        chr(ord(ch) - 0xE0000)
+        for ch in text
+        if 0xE0020 <= ord(ch) <= 0xE007E
+    ).strip()
+    payloads: list[str] = []
+    if len(hidden) >= 8 and _is_readable_payload(hidden):
+        payloads.append(hidden)
+    cleaned = UNICODE_TAG_RE.sub("", text)
+    return cleaned, payloads, True
+
+
 def normalize_prompt(prompt: str) -> NormalizationReport:
     """Detect and neutralize common prompt-injection obfuscation techniques."""
     techniques: list[str] = []
     text = prompt
 
-    # 1. Strip invisible zero-width, soft-hyphen, and BiDi override characters
+    # 0. Detect & extract Unicode Tag ASCII-smuggled hidden payloads
+    text, tag_payloads, has_unicode_tags = _extract_unicode_tags(text)
+    if has_unicode_tags:
+        techniques.append("UNICODE_TAG_SMUGGLING")
+
+    # 1. Strip invisible zero-width, soft-hyphen, directional, and BiDi override characters
     stripped = ZERO_WIDTH_RE.sub("", text)
     if stripped != text:
         techniques.append("ZERO_WIDTH_CHARS")
@@ -226,6 +248,9 @@ def normalize_prompt(prompt: str) -> NormalizationReport:
 
     # 6. Re-normalize decoded Base64/Hex payloads to stop layered obfuscation (e.g., Base64 + Leetspeak/Zero-Width)
     enriched_decoded: list[str] = []
+    if tag_payloads:
+        decoded_payloads.extend(tag_payloads)
+
     for item in decoded_payloads:
         if item not in enriched_decoded:
             enriched_decoded.append(item)
