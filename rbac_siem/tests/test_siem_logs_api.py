@@ -4,6 +4,9 @@
 identity. These tests cover the assembled gateway: real API key authentication,
 the storage override in ``proxy/main.py``, and events written by proxy routes.
 No dependency is overridden here.
+
+The API key registry is set up in this module because the fixtures in
+``proxy/conftest.py`` do not apply to tests outside ``proxy/``.
 """
 from __future__ import annotations
 
@@ -16,12 +19,24 @@ from rbac_siem.siem.event_schema import EventStatus, EventType, Severity
 client = TestClient(app)
 
 URL = "/v1/siem/logs"
+# Test-only registry, in the ``<key>:<ROLE>:<user_id>`` format of proxy/auth.py.
+TEST_API_KEYS = (
+    "test-admin-key:ADMIN:sec-admin,"
+    "test-analyst-key:ANALYST:analyst-1,"
+    "test-viewer-key:VIEWER:viewer-1"
+)
 ADMIN = {"X-API-Key": "test-admin-key"}
 ANALYST = {"X-API-Key": "test-analyst-key"}
 VIEWER = {"X-API-Key": "test-viewer-key"}
 PUBLIC_FIELDS = {
     "event_id", "timestamp", "event_type", "severity", "status", "action", "source",
 }
+
+
+@pytest.fixture(autouse=True)
+def _api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure the registry per test; monkeypatch restores the environment."""
+    monkeypatch.setenv("LLM_GUARD_API_KEYS", TEST_API_KEYS)
 
 
 @pytest.fixture(autouse=True)
