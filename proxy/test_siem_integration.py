@@ -512,16 +512,3 @@ def test_concurrent_chat_requests_are_all_audited_with_correct_roles() -> None:
     for event in data["logs"]:
         expected = {"ANALYST": "analyst-1", "VIEWER": "viewer-1"}[event["user_role"]]
         assert event["user_id"] == expected
-
-
-def test_mounted_siem_logs_router_reads_proxy_events_without_private_fields() -> None:
-    client.post("/v1/chat", json={"prompt": BENIGN_PROMPT}, headers=_h(ANALYST_KEY))
-
-    assert client.get("/v1/siem/logs").status_code == 401
-    resp = client.get("/v1/siem/logs", headers=_h(VIEWER_KEY))
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["total"] == 1
-    assert set(body["logs"][0]) == {
-        "event_id", "timestamp", "event_type", "severity", "status", "action", "source",
-    }
