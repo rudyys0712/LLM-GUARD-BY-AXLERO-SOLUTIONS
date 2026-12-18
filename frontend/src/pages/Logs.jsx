@@ -1,160 +1,110 @@
-import { useState, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { ListChecks, ShieldX, Info, AlertOctagon, AlertTriangle, AlertCircle, CircleDot } from "lucide-react";
-
-// Existing components (default exports assumed, verify against your files).
+import { useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { AlertOctagon, AlertTriangle, AlertCircle, CircleDot, Info } from "lucide-react";
 import SIEMLogs from "../components/SIEMLogs";
-import BlockedPrompts from "../components/BlockedPrompts";
+import { useCommandCenter } from "../context/CommandCenterContext";
 
-/* ------------------------------------------------------------------ */
-/* DEMO DATA: temporary summary values, replace with API data later.   */
-/* ------------------------------------------------------------------ */
-const DEMO_SEVERITY = [
-  { id: "critical", label: "Critical", count: 14, color: "#F87171", icon: AlertOctagon },
-  { id: "high", label: "High", count: 62, color: "#F59E0B", icon: AlertTriangle },
-  { id: "medium", label: "Medium", count: 187, color: "#22D3EE", icon: AlertCircle },
-  { id: "low", label: "Low", count: 341, color: "#94A3B8", icon: CircleDot },
+const SEVERITY_META = [
+  { id: "Critical", label: "Critical", color: "#FB7185", icon: AlertOctagon },
+  { id: "High", label: "High", color: "#FBBF24", icon: AlertTriangle },
+  { id: "Medium", label: "Medium", color: "#22D3EE", icon: AlertCircle },
+  { id: "Low", label: "Low", color: "#34D399", icon: CircleDot },
 ];
-
-const TABS = [
-  { id: "all", label: "All Events", icon: ListChecks },
-  { id: "blocked", label: "Blocked Prompts", icon: ShieldX },
-];
-
-const cardClass = "rounded-2xl border border-white/5 bg-[#111827] shadow-[0_8px_30px_rgba(0,0,0,0.35)]";
 
 export default function Logs() {
-  const [activeTab, setActiveTab] = useState("all");
-  const tabRefs = useRef({});
+  const { siemLogs } = useCommandCenter();
+  const [severityFilter, setSeverityFilter] = useState("All");
 
-  const total = DEMO_SEVERITY.reduce((sum, s) => sum + s.count, 0);
+  const counts = useMemo(() => {
+    const map = { Critical: 0, High: 0, Medium: 0, Low: 0 };
+    siemLogs.forEach((l) => {
+      if (map[l.severity] !== undefined) map[l.severity] += 1;
+    });
+    return map;
+  }, [siemLogs]);
 
-  // Arrow-key navigation between tabs (WAI-ARIA tabs pattern).
-  const onTabKeyDown = (e, index) => {
-    let next = null;
-    if (e.key === "ArrowRight") next = (index + 1) % TABS.length;
-    if (e.key === "ArrowLeft") next = (index - 1 + TABS.length) % TABS.length;
-    if (e.key === "Home") next = 0;
-    if (e.key === "End") next = TABS.length - 1;
-    if (next === null) return;
-    e.preventDefault();
-    setActiveTab(TABS[next].id);
-    tabRefs.current[TABS[next].id]?.focus();
-  };
+  const total = siemLogs.length || 1;
 
   return (
-    <div className="space-y-6 bg-[#0B0F1A] text-[#F8FAFC]">
-      <motion.header initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
-        <h1 className="text-2xl font-bold">Security Event Logs</h1>
-        <p className="mt-1 text-sm text-[#94A3B8]">Monitor and investigate AI firewall security events.</p>
+    <div className="space-y-6">
+      <motion.header
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"
+      >
+        <div>
+          <h2 className="cyber-text-gradient text-2xl font-bold tracking-tight sm:text-3xl">
+            SIEM Security Operations
+          </h2>
+          <p className="mt-1 text-sm text-[#94A3B8]">
+            Centralized audit trail, anomaly correlation, and incident triage.
+          </p>
+        </div>
+
+        <span className="inline-flex items-center gap-2 self-start rounded-full border border-[#22D3EE]/25 bg-[#22D3EE]/10 px-3 py-1.5 text-xs text-[#94A3B8]">
+          <Info size={13} className="text-[#22D3EE]" aria-hidden="true" />
+          Click any severity card below to filter the SIEM stream
+        </span>
       </motion.header>
 
-      {/* Summary */}
-      <section aria-label="Event summary" className="space-y-3">
-        <p className="flex items-center gap-2 text-xs text-[#94A3B8]">
-          <Info size={14} className="shrink-0 text-[#22D3EE]" aria-hidden="true" />
-          Summary counts are demo data and will be replaced with live event totals.
-        </p>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            className={`${cardClass} col-span-2 p-4 lg:col-span-1`}
-          >
-            <p className="text-xs text-[#94A3B8]">Total Events</p>
-            <p className="mt-1 text-2xl font-bold">{total.toLocaleString()}</p>
-          </motion.div>
-          {DEMO_SEVERITY.map((s, i) => {
-            const Icon = s.icon;
-            return (
-              <motion.div
-                key={s.id}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: (i + 1) * 0.06 }}
-                whileHover={{ y: -2 }}
-                className={`${cardClass} p-4`}
-              >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs text-[#94A3B8]">{s.label}</p>
-                  <Icon size={16} style={{ color: s.color }} aria-hidden="true" />
-                </div>
-                <p className="mt-1 text-2xl font-bold" style={{ color: s.color }}>
-                  {s.count}
+      {/* Interactive Severity Filter Cards */}
+      <section aria-label="SIEM severity breakdown" className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <button
+          type="button"
+          onClick={() => setSeverityFilter("All")}
+          className={`cyber-glass col-span-2 rounded-2xl p-4 text-left transition lg:col-span-1 ${
+            severityFilter === "All"
+              ? "border-[#8B5CF6]/50 ring-1 ring-[#8B5CF6]/40"
+              : "hover:border-white/20"
+          }`}
+        >
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+            All Events
+          </p>
+          <p className="mt-1.5 font-mono text-2xl font-bold text-white tabular-nums">
+            {siemLogs.length}
+          </p>
+          <p className="mt-2 text-[11px] text-[#64748B]">Click to show all</p>
+        </button>
+
+        {SEVERITY_META.map((s) => {
+          const Icon = s.icon;
+          const count = counts[s.id];
+          const active = severityFilter === s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setSeverityFilter(active ? "All" : s.id)}
+              className={`cyber-glass rounded-2xl p-4 text-left transition ${
+                active ? "ring-1 ring-[#22D3EE]/50" : "hover:border-white/20"
+              }`}
+              style={active ? { borderColor: s.color } : undefined}
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  {s.label}
                 </p>
-                <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/5" aria-hidden="true">
-                  <motion.div
-                    className="h-full rounded-full"
-                    style={{ backgroundColor: s.color }}
-                    initial={{ width: 0 }}
-                    animate={{ width: `${(s.count / total) * 100}%` }}
-                    transition={{ duration: 0.8, delay: 0.3 }}
-                  />
-                </div>
-              </motion.div>
-            );
-          })}
-        </div>
+                <Icon size={15} style={{ color: s.color }} aria-hidden="true" />
+              </div>
+              <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums" style={{ color: s.color }}>
+                {count}
+              </p>
+              <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+                <motion.div
+                  className="h-full rounded-full"
+                  style={{ backgroundColor: s.color }}
+                  initial={{ width: 0 }}
+                  animate={{ width: `${(count / total) * 100}%` }}
+                  transition={{ duration: 0.6 }}
+                />
+              </div>
+            </button>
+          );
+        })}
       </section>
 
-      {/* Tabs */}
-      <div className={`${cardClass} overflow-hidden`}>
-        <div role="tablist" aria-label="Log views" className="flex gap-1 border-b border-white/5 p-2">
-          {TABS.map((tab, i) => {
-            const Icon = tab.icon;
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el;
-                }}
-                id={`tab-${tab.id}`}
-                role="tab"
-                type="button"
-                aria-selected={selected}
-                aria-controls={`panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(e) => onTabKeyDown(e, i)}
-                className={`relative inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
-                  selected ? "text-[#F8FAFC]" : "text-[#94A3B8] hover:text-[#F8FAFC]"
-                }`}
-              >
-                {selected && (
-                  <motion.span
-                    layoutId="logs-tab-pill"
-                    className="absolute inset-0 rounded-xl border border-[#8B5CF6]/40 bg-[#8B5CF6]/15"
-                    transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                  />
-                )}
-                <span className="relative flex items-center gap-2">
-                  <Icon size={16} aria-hidden="true" /> {tab.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="p-4">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              id={`panel-${activeTab}`}
-              role="tabpanel"
-              aria-labelledby={`tab-${activeTab}`}
-              tabIndex={0}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.22 }}
-              className="focus:outline-none"
-            >
-              {activeTab === "all" ? <SIEMLogs /> : <BlockedPrompts />}
-            </motion.div>
-          </AnimatePresence>
-        </div>
-      </div>
+      <SIEMLogs severityFilter={severityFilter} onSeverityChange={setSeverityFilter} />
     </div>
   );
 }
