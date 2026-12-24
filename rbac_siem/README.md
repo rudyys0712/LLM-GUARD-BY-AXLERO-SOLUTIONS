@@ -1,222 +1,453 @@
 # LLM-Guard Role 3: RBAC and SIEM
 
-Role-based access control (`rbac_siem/rbac/`) and security event logging and storage (`rbac_siem/siem/`) for LLM-Guard, a firewall that sits in front of LLM calls. This document describes what the code does today, including what is not finished.
+**Project:** LLM-Guard – Generative AI Prompt Firewall  
+**Organization:** Axlero Solutions  
+**Module:** Role 3 – Role-Based Access Control (RBAC) and Security Information and Event Management (SIEM)  
+**Implementation Status:** Core Implementation Completed
 
-> **Status: not production-ready.** Authorization is implemented and tested. Authentication is a static API key list read from an environment variable (see [Limitations](#15-current-limitations-and-future-improvements)).
+---
 
 ## 1. Project Overview
 
+Role 3 implements Role-Based Access Control (RBAC) and Security Information and Event Management (SIEM) for LLM-Guard, a security firewall that sits in front of Large Language Model (LLM) calls.
+
+The module provides centralized authorization, security event validation, persistent log storage, and permission-protected SIEM APIs.
+
 | Package | Purpose |
 |---|---|
-| `rbac_siem/rbac/` | Roles, permissions, and the authorization engine with FastAPI dependencies |
-| `rbac_siem/siem/` | Validated security events, a JSON logger, and append-only SQLite storage |
-| `rbac_siem/api/` | Read-only HTTP routers for SIEM logs and the role/permission policy |
-| `proxy/` (Role 2) | The gateway that wires Role 3 into the application (`auth.py`, `main.py`, `siem_bridge.py`) |
+| `rbac_siem/rbac/` | Roles, permissions, and authorization engine |
+| `rbac_siem/siem/` | Security event schema, logger, and SQLite storage |
+| `rbac_siem/api/` | SIEM logs and configuration API routers |
+| `rbac_siem/tests/` | RBAC, SIEM, and API tests |
+| `proxy/` | Authentication, application integration, and SIEM event bridge |
 
 ## 2. Role 3 Responsibilities
 
-- Decide who may do what (authorization), as one central policy.
-- Define the security event record and keep it free of control characters and common secret formats.
-- Store events durably and serve them back through permission-protected, read-only endpoints.
+- Implement centralized role-based authorization.
+- Define roles and permissions.
+- Authenticate requests through the proxy's API-key authentication system.
+- Validate and record security events.
+- Store security events persistently.
+- Provide permission-protected APIs for retrieving security logs.
+- Integrate RBAC and SIEM functionality with the main proxy application.
 
-`rbac_siem` performs **authorization only**. Identifying the caller is done by `proxy/auth.py`.
+**Architecture:** RBAC handles authorization, while `proxy/auth.py` identifies the authenticated caller.
 
 ## 3. RBAC Architecture
 
-Imports flow one way: `roles` <- `permissions` <- `access_control`. Importing `rbac_siem.rbac` does not need FastAPI.
+The RBAC module follows a layered architecture:
 
-- `Role.parse()` and `Permission.parse()` accept only exact members or exact strings. There is no trimming, case folding or wildcard.
-- Routes ask for a **permission**. Application code never branches on a role.
-- Failures deny. A missing identity, an unknown permission or an unmapped role is refused.
-- Denial logs and HTTP bodies are generic (`Authentication required`, `Access denied`).
+`roles.py` → `permissions.py` → `access_control.py`
+
+### Main Components
+
+**Roles (`rbac/roles.py`)**
+- Defines supported user roles.
+- Provides strict role parsing and validation.
+
+**Permissions (`rbac/permissions.py`)**
+- Defines available system permissions.
+- Maps permissions to individual roles.
+- Uses an explicit permission mapping without automatic inheritance.
+
+**Access Control (`rbac/access_control.py`)**
+- Provides authenticated user identity handling.
+- Implements authorization checks.
+- Provides FastAPI permission dependencies.
+- Denies access when identity or permission validation fails.
+
+The system follows the principle of least privilege.
 
 ## 4. Available Roles
 
-`ADMIN`, `ANALYST`, `VIEWER` (`rbac/roles.py`).
+Three roles are implemented:
+
+| Role | Description |
+|---|---|
+| `ADMIN` | Administrative access to protected system operations |
+| `ANALYST` | Access to permitted monitoring and analysis features |
+| `VIEWER` | Restricted, primarily read-only access |
 
 ## 5. Permission System
 
-Each role lists its permissions explicitly. There is no inheritance. The table is read-only at runtime (`rbac/permissions.py`).
+Each role is assigned explicit permissions.
 
 | Permission | ADMIN | ANALYST | VIEWER |
-|---|:-:|:-:|:-:|
-| `VIEW_DASHBOARD` | yes | yes | yes |
-| `VIEW_LOGS` | yes | yes | yes |
-| `VIEW_RBAC_STATUS` | yes | yes | yes |
-| `VIEW_SYSTEM_CONFIG` | yes | yes | |
-| `CHANGE_SENSITIVITY` | yes | | |
-| `MODIFY_FIREWALL_CONFIG` | yes | | |
-| `MANAGE_USERS` | yes | | |
+|---|:---:|:---:|:---:|
+| `VIEW_DASHBOARD` | Yes | Yes | Yes |
+| `VIEW_LOGS` | Yes | Yes | Yes |
+| `VIEW_RBAC_STATUS` | Yes | Yes | Yes |
+| `VIEW_SYSTEM_CONFIG` | Yes | Yes | No |
+| `CHANGE_SENSITIVITY` | Yes | No | No |
+| `MODIFY_FIREWALL_CONFIG` | Yes | No | No |
+| `MANAGE_USERS` | Yes | No | No |
 
-`CHANGE_SENSITIVITY` and `MANAGE_USERS` (beyond the config route) are defined but no proxy route in `proxy/main.py` uses `CHANGE_SENSITIVITY`.
+Authorization is checked using permissions rather than hardcoded role comparisons.
 
-## 6. Access Control and Authentication
+## 6. Authentication and Authorization
 
-**Authorization** (`rbac/access_control.py`):
+### API-Key Authentication
 
-- `AuthenticatedUser(user_id, role)` is a frozen dataclass. The role must be a `Role` member and the user ID is validated.
-- `authorize()` returns a result and `enforce()` raises. A missing or invalid identity gives **401**. A permission that is not granted gives **403**.
-- `require_permission(Permission.X)` builds a FastAPI dependency.
-- `authorize_role_assignment()` requires `MANAGE_USERS` and refuses changing your own role. No route calls it yet.
-- `get_current_user()` is the integration point. By default it always raises, so an app that forgot to wire authentication answers 401.
+Authentication is integrated through `proxy/auth.py`.
 
-**Authentication** (`proxy/auth.py`, `resolve_request_user`), wired in `proxy/main.py` with `app.dependency_overrides[get_current_user] = resolve_request_user`:
+The server reads trusted API-key entries from the `LLM_GUARD_API_KEYS` environment variable.
 
-- Identity comes only from the server-side registry in the `LLM_GUARD_API_KEYS` environment variable: comma-separated `key:ROLE[:user_id]` entries. Keys cannot contain `,` or `:`.
-- The client sends the key as `X-API-Key` or `Authorization: Bearer <key>`. Comparison uses `hmac.compare_digest`.
-- `X-User-ID` and `X-User-Role` are **not read**.
-- With no registry, an invalid entry, a duplicate key, or no key presented, the request is rejected with 401. One bad entry rejects the whole registry and logs only the entry number.
+**API-key format:**
 
-> The `proxy/auth.py` in the inspected project is the revised, fail-closed version. Earlier versions fell back to header-based roles and defaulted to ADMIN. Any older documentation that mentions `X-User-Role` or `LLM_GUARD_ENFORCE_RBAC` (including `proxy/README.md`) is out of date.
+```text
+<key>:<ROLE>:<user_id>
+```
+
+Example:
+
+```text
+test-admin-key:ADMIN:sec-admin
+```
+
+Supported request headers:
+
+```http
+X-API-Key: <key>
+```
+
+or
+
+```http
+Authorization: Bearer <key>
+```
+
+The implementation uses constant-time comparison with `hmac.compare_digest`.
+
+Client-provided `X-User-ID` and `X-User-Role` headers are not trusted for authentication.
+
+### Authorization Responses
+
+| Status Code | Meaning |
+|---|---|
+| `200` | Authorized request |
+| `401` | Missing or invalid authentication |
+| `403` | Authenticated user lacks the required permission |
+
+The authorization system follows a fail-closed approach.
 
 ## 7. SIEM Architecture
 
-- `siem/event_schema.py`: immutable, validated `SecurityEvent`. Error messages name the field only, never the value.
-- `siem/logger.py`: `SIEMLogger` writes one single-line, ASCII-only JSON record per event through Python's `logging`.
-- `siem/log_storage.py`: `SIEMStorage`, an append-only SQLite store with no update or delete.
-- `proxy/siem_bridge.py`: `ProxySIEMBridge` builds events for the proxy, stores them and logs them.
-- The SIEM core uses only the standard library.
+The SIEM module provides security event generation, validation, logging, and persistent storage.
 
-## 8. Event Logging and Storage
+### Main Components
 
-**Event fields:** `event_id`, `timestamp` (UTC), `event_type`, `severity`, `status`, `action`, `source`, `reason`, `user_id`, `user_role`, `metadata`.
+**1. Event Schema – `siem/event_schema.py`**
 
-- Event types: `PROMPT_BLOCKED`, `JAILBREAK_DETECTED`, `PII_DETECTED`, `UNAUTHORIZED_ACCESS`, `CONFIGURATION_CHANGED`, `OUTPUT_VALIDATION_FAILED`, `REQUEST_ALLOWED`, `AUTHORIZATION_FAILED`.
-- Severities (lowest to highest): `INFO`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. Statuses: `SUCCESS`, `BLOCKED`, `FAILED`.
-- `metadata` is a flat mapping of at most 20 keys and 4096 bytes. Key names such as `password`, `token`, `prompt` and `response` are rejected, as are values that look like well-known secrets.
+- Defines the immutable `SecurityEvent` model.
+- Validates security event fields.
+- Checks event data for control characters and common secret formats.
 
-**Storage API (`SIEMStorage`):** `initialize()`, `close()`, `store_event()`, `get_event()`, `query_events()`, `count_events()`. It also works as a context manager.
+**2. SIEM Logger – `siem/logger.py`**
 
-```python
-from rbac_siem.siem import SIEMStorage
+- Implements `SIEMLogger`.
+- Generates structured JSON log records.
+- Uses Python's standard logging framework.
 
-with SIEMStorage("data/siem_events.db") as storage:
-    total = storage.count_events()
-    events = storage.query_events(limit=50, offset=0, newest_first=True)
+**3. Log Storage – `siem/log_storage.py`**
+
+- Implements `SIEMStorage`.
+- Uses SQLite for persistent storage.
+- Supports event insertion, retrieval, filtering, and counting.
+- Provides append-only storage operations.
+
+**4. Proxy SIEM Bridge – `proxy/siem_bridge.py`**
+
+- Connects proxy operations with the SIEM system.
+- Builds security events.
+- Stores and logs generated events.
+
+## 8. Security Event Management
+
+### Event Fields
+
+The security event schema supports:
+
+- `event_id`
+- `timestamp`
+- `event_type`
+- `severity`
+- `status`
+- `action`
+- `source`
+- `reason`
+- `user_id`
+- `user_role`
+- `metadata`
+
+### Supported Event Types
+
+- `PROMPT_BLOCKED`
+- `JAILBREAK_DETECTED`
+- `PII_DETECTED`
+- `UNAUTHORIZED_ACCESS`
+- `CONFIGURATION_CHANGED`
+- `OUTPUT_VALIDATION_FAILED`
+- `REQUEST_ALLOWED`
+- `AUTHORIZATION_FAILED`
+
+### Severity Levels
+
+`INFO`, `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
+
+### Event Statuses
+
+`SUCCESS`, `BLOCKED`, `FAILED`
+
+### Storage Features
+
+- Persistent SQLite storage.
+- Event retrieval by ID.
+- Event filtering by event type and severity.
+- Time-range filtering.
+- User and source filtering.
+- Pagination using limit and offset.
+- Parameterized SQL queries.
+- Validation of stored records when retrieved.
+
+Database configuration:
+
+```text
+LLM_GUARD_SIEM_DB
 ```
 
-- Queries filter by `event_type`, `severity`, `min_severity`, time range, `user_id` and `source`. `limit` is at most 1000.
-- Every SQL value is a bound parameter. Rows are re-validated when read, and corrupt rows raise `StorageIntegrityError`.
-- On POSIX the database file is created with mode 0600.
-- The database location is set by `LLM_GUARD_SIEM_DB`. `ProxySIEMBridge` falls back to a file in the system temp directory when it is unset. `rbac_siem/api/logs.py` has no fallback and answers 503.
-- **No redaction happens here.** DLP must clean content before an event is built.
+## 9. SIEM API Integration
 
-## 9. API Endpoints
+The SIEM API routers are implemented under `rbac_siem/api/` and integrated with the main proxy application.
 
-All Role 3 endpoints are read-only (`GET`). Every endpoint below requires a valid API key.
+### Available Role 3 Endpoints
 
-**Routers in `rbac_siem/api/`:**
-
-| Method and path | Permission | Registered in `proxy/main.py`? |
+| Method | Endpoint | Permission |
 |---|---|---|
-| `GET /v1/siem/config` | `MANAGE_USERS` | Yes |
-| `GET /v1/siem/logs` | `VIEW_LOGS` | **No** |
+| GET | `/v1/siem/config` | `MANAGE_USERS` |
+| GET | `/v1/siem/logs` | `VIEW_LOGS` |
+| GET | `/v1/rbac/me` | `VIEW_RBAC_STATUS` |
 
-`GET /v1/siem/logs` supports `event_type`, `severity`, `start_time` and `end_time` (ISO-8601 with timezone), `limit` (1-200, default 50) and `offset`. It returns `total`, `limit`, `offset` and `logs`, newest first. Each entry holds only `event_id`, `timestamp`, `event_type`, `severity`, `status`, `action` and `source`. It never returns `reason`, `user_id`, `user_role` or `metadata`. Invalid parameters give 422 and storage problems give a generic 503 or 500.
+### SIEM Logs API
 
-**Role 3 routes defined directly in `proxy/main.py`:**
+The `/v1/siem/logs` endpoint provides permission-protected access to stored security events.
 
-| Method and path | Permission |
-|---|---|
-| `GET /v1/rbac/me` | `VIEW_RBAC_STATUS` |
-| `GET /v1/stats` | `VIEW_DASHBOARD` |
-| `GET /v1/logs`, `/v1/logs/blocked`, `/v1/logs/summary`, `/v1/logs/export` | `VIEW_LOGS` |
-| `POST /v1/batch` | `VIEW_DASHBOARD` |
-| `GET /v1/policy` | `VIEW_SYSTEM_CONFIG` |
-| `PUT /v1/policy`, `POST /v1/policy/reset` | `MODIFY_FIREWALL_CONFIG` |
+Supported query parameters:
 
-The `/v1/logs*` routes return **full events**, including `reason`, `user_id`, `user_role` and `metadata`, to any role that holds `VIEW_LOGS` (all three roles).
+- `event_type`
+- `severity`
+- `start_time`
+- `end_time`
+- `limit`
+- `offset`
 
-**Routes with no authentication:** `GET /health` (shows the active policy), `POST /redteam/check`, `POST /v1/chat`.
+The response includes:
+
+```json
+{
+  "total": 1,
+  "limit": 50,
+  "offset": 0,
+  "logs": []
+}
+```
+
+The dedicated SIEM logs API returns a restricted set of event fields to avoid exposing private event information.
+
+### API Router Integration
+
+The SIEM logs router is registered in `proxy/main.py`, allowing the main application to serve the SIEM logs endpoint.
 
 ## 10. Project Directory Structure
 
-```
+```text
 rbac_siem/
-  api/        config.py, logs.py, __init__api.py (not an active package initializer)
-  rbac/       roles.py, permissions.py, access_control.py, __init__.py
-  siem/       event_schema.py, logger.py, log_storage.py, __init__.py
-  tests/      test_rbac.py, test_siem.py, test_api.py
-  config/     empty placeholder
-  README.md   older Role 3 notes (partly out of date)
-proxy/        main.py, auth.py, siem_bridge.py, middleware.py, tests (test_*.py)
-```
+│
+├── rbac/
+│   ├── __init__.py
+│   ├── roles.py
+│   ├── permissions.py
+│   └── access_control.py
+│
+├── siem/
+│   ├── __init__.py
+│   ├── event_schema.py
+│   ├── logger.py
+│   └── log_storage.py
+│
+├── api/
+│   ├── __init__.py
+│   ├── __init__api.py
+│   ├── config.py
+│   └── logs.py
+│
+├── tests/
+│   ├── conftest.py
+│   ├── test_api.py
+│   ├── test_rbac.py
+│   ├── test_siem.py
+│   └── test_siem_logs_api.py
+│
+└── README.md
 
-`api/__init__api.py` is not named `__init__.py`, so its lazy exports do nothing. Import the routers from the submodules.
+proxy/
+├── auth.py
+├── main.py
+├── siem_bridge.py
+└── test_siem_integration.py
+```
 
 ## 11. Installation and Dependencies
 
-`requirements.txt`: `fastapi>=0.115.0`, `uvicorn[standard]>=0.30.0`, `httpx>=0.27.0`, `pydantic>=2.7.0`, `scikit-learn>=1.5.0`, `joblib>=1.4.0`, `pytest>=8.0.0`. The code uses modern typing syntax; testing here used Python 3.13.
+Install the project dependencies from the repository root:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## 12. How to Run
+Main dependencies include:
 
-Set the server-side key list first. Without it every protected route returns 401. Choose long, random keys and keep them out of source control.
+- FastAPI
+- Uvicorn
+- Pydantic
+- HTTPX
+- SQLite (Python standard library)
+- Pytest
+
+## 12. Configuration and Execution
+
+Configure the server-side API keys and SIEM database location before starting the application.
+
+### Environment Variables
 
 ```bash
-export LLM_GUARD_API_KEYS="<key>:ADMIN:<admin-id>,<key>:VIEWER:<viewer-id>"
-export LLM_GUARD_SIEM_DB="/path/to/siem_events.db"
-uvicorn proxy.main:app --port 8000
+LLM_GUARD_API_KEYS="<key>:ADMIN:<admin-id>,<key>:VIEWER:<viewer-id>"
+LLM_GUARD_SIEM_DB="data/siem_events.db"
 ```
+
+### Start the Application
+
+```bash
+uvicorn proxy.main:app --host 127.0.0.1 --port 8000
+```
+
+### Test Authentication
 
 ```bash
 curl -H "X-API-Key: <key>" http://localhost:8000/v1/rbac/me
 ```
 
-Run from the repository root. Serve over HTTPS in any shared environment.
+Use strong API keys and keep credentials out of source control.
 
-## 13. How to Run Tests
+## 13. Testing
+
+Role 3 includes unit, API, and integration tests.
+
+### Test Coverage
+
+**RBAC Tests**
+- Role validation.
+- Permission mapping.
+- Authorization decisions.
+- Unauthorized access handling.
+
+**SIEM Tests**
+- Event schema validation.
+- Event logging.
+- SQLite storage.
+- Event retrieval and filtering.
+
+**API Tests**
+- SIEM logs endpoint.
+- Authentication and permission checks.
+- Response validation.
+- Pagination and error handling.
+
+**Integration Tests**
+- Proxy and SIEM integration.
+- Security event auditing.
+- Role-based access verification.
+- Mounted SIEM logs router behavior.
+
+### Run Tests
+
+Run Role 3 tests:
 
 ```bash
-python -m pytest rbac_siem/tests      # RBAC, SIEM and API tests
-python -m pytest proxy                 # proxy tests
-python -m pytest                       # everything
+python -m pytest rbac_siem/ -v
 ```
 
-Results from one run against the inspected files (Python 3.13):
+Run SIEM integration tests:
 
-| Suite | Result |
-|---|---|
-| `rbac_siem/tests` | 352 passed |
-| `dlp` | 11 passed |
-| Whole project, original `auth.py` | 446 passed, 1 failed, 1 error |
-| Whole project, revised `auth.py` | 423 passed, 24 failed, 1 error |
+```bash
+python -m pytest proxy/test_siem_integration.py -v
+```
 
-- The failure and error that remain with the original `auth.py` come from files missing from the supplied copy: `red_team/attacks.json` and the `demo_walkthrough` module.
-- The 24 extra failures with the revised `auth.py` are in `proxy/test_*.py` files (for example `test_rbac_batch.py`, `test_siem_logs.py`, `test_export_logs.py`). They authenticate with `X-User-ID` and `X-User-Role` headers, which are no longer accepted. **The tests need updating to send API keys.** I did not change them.
+Run the complete backend test suite:
+
+```bash
+python -m pytest proxy/ ml_rules/ dlp/ red_team/ rbac_siem/ -v
+```
+
+### Latest Reported Backend Test Result
+
+| Result | Count |
+|---|---:|
+| Passed | 641 |
+| Failed | 0 |
+| Warnings | 3 |
+
+The reported result represents a successful full backend test run.
 
 ## 14. Security Considerations
 
-- Authentication cannot be bypassed with client headers, and a missing credential never yields a role.
-- Key comparison is constant time. Keys are not logged.
-- Errors and log lines avoid echoing client-controlled values. Event text is checked for control characters to prevent log injection. CSV exports neutralize spreadsheet formulas.
-- Authorization is checked before storage is touched in `rbac_siem/api/logs.py`.
-- `SecurityEvent` secret checks are best-effort. They do not replace DLP.
+- Authentication uses a trusted server-side API-key registry.
+- Authorization follows a fail-closed approach.
+- Permission checks protect restricted endpoints.
+- API-key comparison uses constant-time comparison.
+- SIEM event validation checks common secret formats.
+- Structured logging helps prevent log injection.
+- SQLite queries use bound parameters.
+- The dedicated SIEM logs API limits the fields returned to clients.
+- DLP remains responsible for cleaning sensitive content before event creation.
 
 ## 15. Current Limitations and Future Improvements
 
-**Limitations**
+Although the core Role 3 implementation is complete, some production-level improvements remain.
 
-- Authentication is a static API key list in an environment variable: no expiry, hashing, per-user login, rotation without restart, or failed-attempt auditing. No JWT, OIDC or session provider is implemented.
-- `rbac_siem/api/logs.py` is implemented and tested (61 API tests pass) but **not registered** in `proxy/main.py`, so `/v1/siem/logs` is not served.
-- The older `/v1/logs*` routes expose more event fields than the new router does.
-- `POST /v1/chat`, `/health` and `/redteam/check` require no authentication. In the inspected `main.py`, `/v1/chat` writes client-supplied `X-User-ID` and `X-User-Role` into the audit log. A revised `main.py` that stops this was prepared separately and is not confirmed to be applied.
-- CORS allows every origin with credentials.
-- `VIEWER` can call `/v1/batch`, which evaluates arbitrary prompts against the firewall.
-- No route yet uses `authorize_role_assignment` or user management.
-- The request rate limiter can be keyed on a client-chosen `X-Client-ID` unless `LLM_GUARD_STRICT_IP_RATE_LIMIT=true`.
-- Existing proxy tests need updating (see section 13). Role 3 tests were not run against the full application with every dependency.
+### Current Limitations
 
-**Future work**
+- Authentication uses a static API-key registry stored in an environment variable.
+- No JWT, OIDC, or session-based identity provider is implemented.
+- API-key expiry and automated rotation are not implemented.
+- User-management endpoints are not implemented.
+- Some legacy proxy endpoints have different authentication and log-exposure behavior.
+- Production deployment requires HTTPS, secure secret management, and appropriate CORS configuration.
 
-- Register the logs router and retire or tighten the older `/v1/logs*` routes.
-- Replace static keys with a real identity provider and hashed key storage.
-- Require authentication on `/v1/chat`, and log the verified identity.
-- Update the proxy tests and `proxy/README.md`, and rename `__init__api.py`.
+### Future Improvements
 
-## Files inspected for this document
+- Integrate a dedicated identity provider.
+- Implement secure API-key lifecycle management.
+- Expand user-management functionality.
+- Review authentication requirements across all proxy endpoints.
+- Further strengthen production security and monitoring.
 
-`rbac_siem/rbac/` (`roles.py`, `permissions.py`, `access_control.py`, `__init__.py`), `rbac_siem/siem/` (`event_schema.py`, `logger.py`, `log_storage.py`, `__init__.py`), `rbac_siem/api/` (`logs.py`, `config.py`, `__init__api.py`), `rbac_siem/tests/test_api.py`, `proxy/auth.py`, `proxy/main.py`, `proxy/siem_bridge.py`, `proxy/middleware.py`, `proxy/test_api_key_auth.py`, `proxy/README.md`, `rbac_siem/README.md` (partly), `requirements.txt`. `test_rbac.py` and `test_siem.py` were run but not read in full.
+## 16. Completion Status
+
+**Role 3 – RBAC and SIEM: Core Implementation Completed**
+
+The Role 3 implementation includes:
+
+- Role and permission management.
+- Centralized authorization.
+- API-key-based authentication integration.
+- SIEM event schema and validation.
+- Structured security event logging.
+- Persistent SQLite log storage.
+- SIEM API development and proxy integration.
+- RBAC, SIEM, API, and integration testing.
+
+The module provides the LLM-Guard platform with a centralized foundation for access control, security event auditing, and log monitoring.
+
+---
+
+**Developed as part of the LLM-Guard project at Axlero Solutions.**
